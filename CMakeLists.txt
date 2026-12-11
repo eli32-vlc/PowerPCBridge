@@ -139,6 +139,9 @@ add_test(NAME gui-architectures
 add_test(NAME mdns-protocol
   COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/mdns-probe.py)
 set_tests_properties(mdns-protocol PROPERTIES SKIP_RETURN_CODE 77)
+add_test(NAME mdns-bridge
+  COMMAND sh ${CMAKE_SOURCE_DIR}/tests/mdns-bridge.sh $<TARGET_FILE:cocaine>)
+set_tests_properties(mdns-bridge PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME import-sysroot
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/import-sysroot-test.sh)
 add_test(NAME guest-network

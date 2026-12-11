@@ -61,6 +61,8 @@ i386() {
 
 ppc hello hello $g3 -O1
 i386 hello hello -O1
+ppc t_mdns t_mdns $g3 -O1
+i386 t_mdns t_mdns -O1
 
 for opt in O0 O2 Os; do
   ppc t_int t_int_$opt $g3 -$opt
