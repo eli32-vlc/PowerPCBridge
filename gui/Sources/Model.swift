@@ -143,6 +143,7 @@ final class AppModel: ObservableObject {
   let runLog = LogBuffer()
 
   // Running programs.
+  @Published private(set) var recentApplications: [URL] = []
   @Published var target: URL? {
     didSet { assessTarget() }
   }
@@ -160,11 +161,19 @@ final class AppModel: ObservableObject {
     checkoutPath = defaults.string(forKey: "checkoutPath") ?? Self.enclosingCheckout() ?? Self.defaultCheckout
     sysrootChoice = defaults.string(forKey: "sysrootPath") ?? ""
     hostBonjour = defaults.object(forKey: "hostBonjour") == nil ? true : defaults.bool(forKey: "hostBonjour")
-    if let last = defaults.stringArray(forKey: "recents")?.first, FileManager.default.fileExists(atPath: last) {
-      target = URL(fileURLWithPath: last)
+    var seen: Set<String> = []
+    recentApplications = (defaults.stringArray(forKey: "recents") ?? []).compactMap { path in
+      guard FileManager.default.fileExists(atPath: path), seen.insert(path).inserted else { return nil }
+      return URL(fileURLWithPath: path)
     }
+    target = recentApplications.first
     refresh()
     assessTarget()
+  }
+
+  func selectApplication(_ url: URL, remember: Bool = true) {
+    target = url
+    if remember { self.remember(url) }
   }
 
   private func assessTarget() {
@@ -405,7 +414,6 @@ final class AppModel: ObservableObject {
 
   func run() async {
     guard let target, !running, isReady else { return }
-    remember(target)
     runLog.clear()
     let args = mode.arguments + [target.path]
     runLog.add("cocaine \(args.joined(separator: " "))")
@@ -471,11 +479,12 @@ final class AppModel: ObservableObject {
     runCommand?.stop()
   }
 
-  /// The Run screen has no recent list. This only puts the last program back
-  /// next time the app opens. The key stays "recents" so a list saved by an
-  /// older build still restores its first entry.
+  /// Keeps the programs most recently run, newest first, for the sidebar.
   private func remember(_ url: URL) {
-    UserDefaults.standard.set([url.path], forKey: "recents")
+    var paths = [url.path] + recentApplications.map(\.path).filter { $0 != url.path }
+    paths = Array(paths.prefix(8))
+    UserDefaults.standard.set(paths, forKey: "recents")
+    recentApplications = paths.map { URL(fileURLWithPath: $0) }
   }
 }
 

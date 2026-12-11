@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: Hashable {
-  case application, environment, engine, keys, output
+  case application, recent(String), environment, engine, keys, output
 }
 
 struct RootView: View {
@@ -48,6 +48,11 @@ struct RootView: View {
           SidebarRow(title: "Run Application", systemImage: "app",
                      state: model.target == nil ? .unknown : .good)
             .tag(SidebarItem.application)
+          ForEach(model.recentApplications, id: \.path) { application in
+            SidebarRow(title: application.deletingPathExtension().lastPathComponent,
+                       systemImage: "clock.arrow.circlepath")
+              .tag(SidebarItem.recent(application.path))
+          }
         }
         Section("Leopard Environment") {
           SidebarRow(title: "System", systemImage: "externaldrive",
@@ -72,7 +77,7 @@ struct RootView: View {
     } detail: {
       Group {
         switch selection ?? .application {
-        case .application: ApplicationView()
+        case .application, .recent: ApplicationView()
         case .environment: EnvironmentView()
         case .engine: EngineView()
         case .keys: KeysView()
@@ -85,6 +90,11 @@ struct RootView: View {
     .onAppear {
       model.refresh()
     }
+    .onChange(of: selection) { _, selected in
+      if case .recent(let path) = selected {
+        model.selectApplication(URL(fileURLWithPath: path), remember: false)
+      }
+    }
   }
 }
 
@@ -92,7 +102,7 @@ struct SidebarRow: View {
   enum State { case good, warning, bad, unknown }
   let title: String
   let systemImage: String
-  let state: State
+  var state: State? = nil
 
   var body: some View {
     HStack(spacing: 9) {
@@ -101,14 +111,16 @@ struct SidebarRow: View {
         .foregroundStyle(.secondary)
       Text(title)
       Spacer()
-      Circle()
-        .fill(color)
-        .frame(width: 7, height: 7)
+      if let state {
+        Circle()
+          .fill(color(for: state))
+          .frame(width: 7, height: 7)
+      }
     }
     .padding(.vertical, 2)
   }
 
-  private var color: Color {
+  private func color(for state: State) -> Color {
     switch state {
     case .good: return .green
     case .warning: return .orange
@@ -454,7 +466,7 @@ struct RunDetails: View {
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
           guard let provider = providers.first else { return false }
           _ = provider.loadObject(ofClass: URL.self) { url, _ in
-            if let url { DispatchQueue.main.async { model.target = url } }
+            if let url { DispatchQueue.main.async { model.selectApplication(url) } }
           }
           return true
         }
@@ -476,7 +488,7 @@ struct RunDetails: View {
   private func chooseProgram() {
     if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
                             message: "Choose an old PowerPC or 32-bit Intel Mac app") {
-      model.target = url
+      model.selectApplication(url)
     }
   }
 
@@ -568,7 +580,7 @@ struct ApplicationEmptyState: View {
   private func chooseProgram() {
     if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
                             message: "Choose an old PowerPC or 32-bit Intel Mac app") {
-      model.target = url
+      model.selectApplication(url)
     }
   }
 
