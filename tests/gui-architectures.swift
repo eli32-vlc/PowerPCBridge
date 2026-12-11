@@ -113,18 +113,38 @@ struct ArchitectureTests {
     func append32(_ bytes: inout [UInt8], _ values: UInt32...) {
       for value in values { bytes += be32Bytes(value) }
     }
+    func machOWithDependencies(_ dependencies: [String]) -> [UInt8] {
+      var commands: [[UInt8]] = []
+      var commandsSize = 0
+      for dependency in dependencies {
+        var dependencyBytes = Array(dependency.utf8) + [0]
+        while (24 + dependencyBytes.count) % 8 != 0 { dependencyBytes.append(0) }
+        let commandSize = UInt32(24 + dependencyBytes.count)
+        var command: [UInt8] = []
+        append32(&command, 0xC, commandSize, 24, 0, 0, 0)
+        command += dependencyBytes
+        commands.append(command)
+        commandsSize += command.count
+      }
+      var bytes: [UInt8] = []
+      append32(&bytes, 0xFEED_FACE, 18, 0, 2, UInt32(commands.count), UInt32(commandsSize), 0)
+      for command in commands { bytes += command }
+      return bytes
+    }
     let dependency = "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"
-    var dependencyBytes = Array(dependency.utf8) + [0]
-    while (24 + dependencyBytes.count) % 8 != 0 { dependencyBytes.append(0) }
-    let commandSize = UInt32(24 + dependencyBytes.count)
-    var dynamicPPC: [UInt8] = []
-    append32(&dynamicPPC, 0xFEED_FACE, 18, 0, 2, 1, commandSize, 0)
-    append32(&dynamicPPC, 0xC, commandSize, 24, 0, 0, 0)
-    dynamicPPC += dependencyBytes
+    let bundledDependency = "@executable_path/Frameworks/Foo.framework/Versions/A/Foo"
+    let dynamicPPC = machOWithDependencies([dependency, bundledDependency])
     let dynamicFile = dir.appendingPathComponent("dynamic-ppc")
     try Data(dynamicPPC).write(to: dynamicFile)
-    precondition(CompatibilityInspector.machODependencies(of: dynamicFile) == [dependency],
+    precondition(CompatibilityInspector.machODependencies(of: dynamicFile) == [dependency, bundledDependency],
                  "PowerPC Mach-O dependency not parsed")
+    precondition(!CompatibilityInspector.dependencyExists(bundledDependency, executable: dynamicFile, sysroot: dir.path),
+                 "missing executable-relative dependency not reported")
+    let bundledFile = dir.appendingPathComponent("Frameworks/Foo.framework/Versions/A/Foo")
+    try FileManager.default.createDirectory(at: bundledFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data().write(to: bundledFile)
+    precondition(CompatibilityInspector.dependencyExists(bundledDependency, executable: dynamicFile, sysroot: dir.path),
+                 "executable-relative dependency not resolved")
     let assessment = CompatibilityInspector.assess(target: dynamicFile, sysroot: dir.path, keysInstalled: false)
     precondition(assessment.missingDependencies == [dependency], "missing dependency not reported")
     precondition(assessment.canRunPowerPC, "PowerPC architecture missing from assessment")

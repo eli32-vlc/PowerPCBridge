@@ -57,8 +57,7 @@ enum CompatibilityInspector {
     let architectures = Architectures.of(target)
     let dependencies = machODependencies(of: executable)
     let missing = dependencies.filter { dependency in
-      guard dependency.hasPrefix("/") else { return false }
-      return !FileManager.default.fileExists(atPath: sysroot + dependency)
+      !dependencyExists(dependency, executable: executable, sysroot: sysroot)
     }
     var items: [CompatibilityItem] = []
     items.append(CompatibilityItem(title: "Program", detail: version(of: target).map { "version \($0)" } ?? "selected", state: .unknown))
@@ -90,6 +89,23 @@ enum CompatibilityInspector {
                             dependencies: dependencies,
                             missingDependencies: missing,
                             items: items)
+  }
+
+  /// Whether a linked library is present. System paths belong in the Leopard
+  /// system root; executable-relative paths belong beside the target program.
+  /// Other dynamic-linker variables are left unreported rather than treated as
+  /// certain failures, because their search paths depend on the program.
+  static func dependencyExists(_ dependency: String, executable: URL, sysroot: String) -> Bool {
+    for variable in ["@executable_path", "@loader_path"] {
+      let prefix = variable + "/"
+      if dependency.hasPrefix(prefix) {
+        let relative = String(dependency.dropFirst(prefix.count))
+        let resolved = executable.deletingLastPathComponent().appendingPathComponent(relative).standardized
+        return FileManager.default.fileExists(atPath: resolved.path)
+      }
+    }
+    guard dependency.hasPrefix("/") else { return true }
+    return FileManager.default.fileExists(atPath: sysroot + dependency)
   }
 
   /// Reads the dependency paths in a 32-bit Mach-O or universal binary. The
