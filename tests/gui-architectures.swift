@@ -1,4 +1,4 @@
-// swiftc -parse-as-library gui/Sources/Shell.swift gui/Sources/Model.swift tests/gui-architectures.swift -o /tmp/gui-architectures && /tmp/gui-architectures [cocaine-path [game-path]]
+// Built and run by tests/gui-tests.sh; includes the launcher's Mach-O inspector tests.
 import Foundation
 
 @main
@@ -106,6 +106,29 @@ struct ArchitectureTests {
     try check("no-sections", noSections, [])
     try check("ppc-mach-o", [0xfe, 0xed, 0xfa, 0xce, 0, 0, 0, 18], [.powerpc])
     try check("intel-mach-o", [0xce, 0xfa, 0xed, 0xfe, 7, 0, 0, 0], [.intel])
+
+    func be32Bytes(_ value: UInt32) -> [UInt8] {
+      [UInt8((value >> 24) & 0xff), UInt8((value >> 16) & 0xff), UInt8((value >> 8) & 0xff), UInt8(value & 0xff)]
+    }
+    func append32(_ bytes: inout [UInt8], _ values: UInt32...) {
+      for value in values { bytes += be32Bytes(value) }
+    }
+    let dependency = "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"
+    var dependencyBytes = Array(dependency.utf8) + [0]
+    while (24 + dependencyBytes.count) % 8 != 0 { dependencyBytes.append(0) }
+    let commandSize = UInt32(24 + dependencyBytes.count)
+    var dynamicPPC: [UInt8] = []
+    append32(&dynamicPPC, 0xFEED_FACE, 18, 0, 2, 1, commandSize, 0)
+    append32(&dynamicPPC, 0xC, commandSize, 24, 0, 0, 0)
+    dynamicPPC += dependencyBytes
+    let dynamicFile = dir.appendingPathComponent("dynamic-ppc")
+    try Data(dynamicPPC).write(to: dynamicFile)
+    precondition(CompatibilityInspector.machODependencies(of: dynamicFile) == [dependency],
+                 "PowerPC Mach-O dependency not parsed")
+    let assessment = CompatibilityInspector.assess(target: dynamicFile, sysroot: dir.path, keysInstalled: false)
+    precondition(assessment.missingDependencies == [dependency], "missing dependency not reported")
+    precondition(assessment.canRunPowerPC, "PowerPC architecture missing from assessment")
+
     if CommandLine.arguments.count > 1 {
       func checkCLI(_ name: String, _ arch: String, _ message: String, _ status: Int32 = 126) throws {
         let process = Process()
