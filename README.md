@@ -1,2 +1,83 @@
 # PowerPCBridge
-PowerPC compatibility layer for running Leopard-era iChat and other Mac OS X apps on modern Apple silicon macOS
+
+PowerPCBridge runs Leopard-era Mac software on modern Apple silicon Macs without a virtual machine, a booted guest system or a full-machine disk image.
+
+The compatibility engine loads each old program into an ordinary macOS process, translates PowerPC or 32-bit Intel instructions to ARM64, runs the program with Apple's own Mac OS X 10.5 userland, and answers the old kernel interface in the bridge. The guest desktop appears in a native macOS window.
+
+## What the launcher does
+
+PowerPCBridge.app uses a CrossOver-style three-pane layout:
+
+- applications and environment sections in the left sidebar;
+- application details, compatibility checks and output in the center;
+- environment status, architecture selection, networking and actions in the right inspector.
+
+The launcher can:
+
+- build the compatibility engine;
+- import a Leopard system root from your own Mac OS X 10.5 install DVD image;
+- inspect PowerPC, 32-bit Intel, universal and PEF/CFM binaries;
+- inspect linked Mach-O libraries and report files missing from the Leopard system root;
+- run programs as PowerPC, 32-bit Intel or automatic;
+- bridge Leopard Bonjour clients to the Mac's current mDNSResponder;
+- stop one run or end every engine process.
+
+## Why a Leopard DVD image is needed
+
+Apple's Leopard libraries and frameworks are copyrighted and cannot be redistributed here. The importer extracts them locally from your own retail Mac OS X 10.5 install DVD image.
+
+This is not system emulation. The image is not booted, its kernel is not run, and no virtual disk is attached. The bridge uses the image as a source of original userland system files, then translates those files and the target application in ordinary host processes.
+
+## Requirements
+
+- An Apple silicon Mac.
+- macOS 14 or later.
+- Xcode command line tools, CMake and Ninja.
+- Your own retail Mac OS X 10.5 Leopard install DVD image. The retail image is universal and contains both PowerPC and Intel system files.
+- Leopard-era programs to run. Apple software is not included in this repository.
+
+PowerPC programs do not need Intel SMC keys. The keys are only needed for Leopard's encrypted Intel system programs.
+
+## Build
+
+```bash
+cmake -S . -B build -G Ninja
+cmake --build build
+sh gui/build.sh
+```
+
+The launcher is written to `gui/build/PowerPCBridge.app`.
+
+## Import Leopard and run a program
+
+Open `PowerPCBridge.app`, choose **Import Leopard DVD…**, and select your install DVD image. Then choose an application or executable and choose **Run**.
+
+The same steps work from the command line:
+
+```bash
+sh tools/import-sysroot.sh /path/to/leopard-install-dvd.iso
+export COCAINE_SYSROOT=$PWD/sysroots/10.5
+./build/cocaine /path/to/program.app
+```
+
+The engine executable and low-level environment variables currently keep the upstream `cocaine` name. The user-facing launcher and product are PowerPCBridge.
+
+## Tests
+
+```bash
+ctest --test-dir build --output-on-failure
+```
+
+The repository includes freestanding PowerPC and 32-bit Intel guest binaries, so the CPU translators and kernel layer have test coverage without Apple system files. Tests that need a Leopard system root or host networking skip themselves when those inputs are unavailable.
+
+## Current compatibility boundary
+
+The engine already runs Leopard command-line tools, Cocoa and Carbon applications, games, sound, OpenGL, OpenAL, file sharing through mounted volumes, and the guest window server.
+
+Known upstream limitations include incomplete QuickTime support, incomplete Launch Services application launching, no Finder or Dock, limited routing socket support, and a single window for the whole guest desktop.
+
+## License and provenance
+
+PowerPCBridge is derived from [cocaine](https://github.com/sawyerthemiller/cocaine), which is licensed under GPL 3.0 or later. PowerPCBridge keeps the same license. See [LICENSE](LICENSE).
+
+Apple's Mac OS X files and the programs run inside PowerPCBridge are not part of this repository. You bring your own licensed copies.
