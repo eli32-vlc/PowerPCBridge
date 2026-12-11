@@ -436,8 +436,8 @@ final class AppModel: ObservableObject {
       environment["COCAINE_MENU_LOGO"] = menuLogo
       runLog.add("Using Leopard's original menu logo...")
     }
-    if hostBonjour, Shell.environment["COCAINE_HOST_BONJOUR"] == nil {
-      environment["COCAINE_HOST_BONJOUR"] = "1"
+    environment["COCAINE_HOST_BONJOUR"] = hostBonjour ? "1" : "0"
+    if hostBonjour {
       runLog.add("Connecting Bonjour to this Mac's mDNSResponder...")
     }
     let command = RunningCommand(binaryPath, args, environment: environment)
