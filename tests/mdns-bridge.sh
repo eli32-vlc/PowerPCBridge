@@ -24,10 +24,10 @@ for bin in "$here"/bin/*/t_mdns; do
 
   positive=$fixture/positive.out
   if COCAINE_NO_VIEWER=1 COCAINE_HOST_BONJOUR=1 "$cocaine" --arch "$arch" --sysroot "$fixture" \
-      "$bin" >"$positive" 2>&1 && grep -qx "mDNSResponder connect ok" "$positive"; then
-    echo "ok    $arch host mDNSResponder connect"
+      "$bin" >"$positive" 2>&1 && grep -qx "mDNSResponder browse accepted" "$positive"; then
+    echo "ok    $arch host mDNSResponder browse"
   else
-    echo "FAIL  $arch host mDNSResponder connect"
+    echo "FAIL  $arch host mDNSResponder browse"
     cat "$positive"
     fail=1
   fi
