@@ -312,10 +312,6 @@ final class AppModel: ObservableObject {
     objectWillChange.send()
   }
 
-  private static func shellQuote(_ value: String) -> String {
-    "'" + value.replacingOccurrences(of: "'", with: "'\''") + "'"
-  }
-
   /// Makes a small double-clickable host app that starts this target in this bottle.
   @discardableResult
   func createShortcut(for target: URL) -> URL? {
@@ -337,17 +333,23 @@ final class AppModel: ObservableObject {
       try fm.createDirectory(at: resources, withIntermediateDirectories: true)
 
       let executable = "Launcher"
-      let arguments = mode.arguments + [target.path]
-      let commandArguments = arguments.map(Self.shellQuote).joined(separator: " ")
-      let engine = Self.shellQuote(binaryPath)
-      let script = """
-      #!/bin/sh
-      exec env COCAINE_SYSROOT=\(Self.shellQuote(sysrootPath)) COCAINE_SEAMLESS=1 COCAINE_HOST_BONJOUR=\(hostBonjour ? "1" : "0") \(engine) \(commandArguments)
-
-      """
+      guard let bundledLauncher = Bundle.main.resourceURL?.appendingPathComponent("ShortcutLauncher"),
+            fm.isExecutableFile(atPath: bundledLauncher.path) else {
+        runLog.add("Shortcut failed: the shortcut launcher is missing...")
+        return nil
+      }
       let executableURL = macos.appendingPathComponent(executable)
-      try script.write(to: executableURL, atomically: true, encoding: .utf8)
+      try fm.copyItem(at: bundledLauncher, to: executableURL)
       try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executableURL.path)
+      let configuration: [String: Any] = [
+        "Engine": binaryPath,
+        "Sysroot": sysrootPath,
+        "HostBonjour": hostBonjour,
+        "Arguments": mode.arguments + [target.path],
+      ]
+      let configurationData = try PropertyListSerialization.data(
+        fromPropertyList: configuration, format: .xml, options: 0)
+      try configurationData.write(to: resources.appendingPathComponent("Shortcut.plist"))
 
       var iconName: String?
       if let bundle = Bundle(url: target),

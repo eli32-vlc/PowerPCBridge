@@ -18,10 +18,12 @@ if [ ! -x "$root/build/cocaine" ]; then
   cmake -S "$root" -B "$root/build" -G Ninja >/dev/null
   cmake --build "$root/build" >/dev/null
 fi
+clang -O2 -arch arm64 -mmacosx-version-min=14.0 -framework Foundation \
+  "$root/gui/shortcut-launcher.m" -o "$app/Contents/Resources/ShortcutLauncher"
 cp "$root/build/cocaine" "$app/Contents/Resources/cocaine"
 cp "$root/tools/import-sysroot.sh" "$app/Contents/Resources/import-sysroot.sh"
 cp "$root/tools/install-software.sh" "$app/Contents/Resources/install-software.sh"
-chmod +x "$app/Contents/Resources/cocaine" "$app/Contents/Resources/import-sysroot.sh" "$app/Contents/Resources/install-software.sh"
+chmod +x "$app/Contents/Resources/cocaine" "$app/Contents/Resources/import-sysroot.sh" "$app/Contents/Resources/install-software.sh" "$app/Contents/Resources/ShortcutLauncher"
 
 swiftc -O -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library \
   -o "$app/Contents/MacOS/PowerPCBridge" "$here"/Sources/*.swift
