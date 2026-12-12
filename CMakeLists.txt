@@ -24,6 +24,11 @@ add_executable(cocaine
   src/cpu/ppc/ppc_interp.cpp
   src/cpu/ppc/ppc_jit.cpp
   src/cpu/ppc/altivec.cpp
+  src/cpu/bridge/ppc_decode.cpp
+  src/cpu/bridge/ppc_interp.cpp
+  src/cpu/bridge/ppc_vector.cpp
+  src/cpu/bridge/ppc_jit.cpp
+  src/cpu/bridge/ppc_select.cpp
   src/cpu/x86/x86_interp.cpp
   src/cpu/x86/x86_jit.cpp
   src/cpu/x86/f80.cpp
@@ -68,6 +73,8 @@ target_compile_options(cocaine PRIVATE
 # compiler must not fuse multiply-adds or assume the default rounding mode.
 set_source_files_properties(
   src/cpu/ppc/ppc_interp.cpp
+  src/cpu/bridge/ppc_interp.cpp
+  src/cpu/bridge/ppc_vector.cpp
   src/cpu/ppc/altivec.cpp
   src/cpu/x86/x86_interp.cpp
   src/cpu/x86/x87.cpp
@@ -97,7 +104,8 @@ add_executable(vertex-copy-test tests/vertex-copy.cpp)
 target_include_directories(vertex-copy-test PRIVATE src)
 add_test(NAME vertex-copy COMMAND vertex-copy-test)
 add_executable(ppc-fpscr-test tests/ppc-fpscr.cpp src/cpu/ppc/ppc_interp.cpp
-  src/cpu/ppc/ppc_jit.cpp src/cpu/ppc/altivec.cpp src/log.cpp)
+  src/cpu/ppc/ppc_jit.cpp src/cpu/ppc/altivec.cpp
+  src/cpu/bridge/ppc_decode.cpp src/cpu/bridge/ppc_interp.cpp src/cpu/bridge/ppc_vector.cpp src/cpu/bridge/ppc_jit.cpp src/cpu/bridge/ppc_select.cpp src/log.cpp)
 target_include_directories(ppc-fpscr-test PRIVATE src)
 add_test(NAME ppc-fpscr COMMAND ppc-fpscr-test)
 set_tests_properties(ppc-fpscr PROPERTIES ENVIRONMENT "COCAINE_JIT=1")
@@ -136,6 +144,8 @@ add_test(NAME guest-programs
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/run.sh $<TARGET_FILE:cocaine> ${CMAKE_BINARY_DIR}/test-work)
 add_test(NAME gui-architectures
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/gui-tests.sh $<TARGET_FILE:cocaine> ${CMAKE_BINARY_DIR}/gui-test-work)
+add_test(NAME bridge-ppc-core
+  COMMAND sh ${CMAKE_SOURCE_DIR}/tests/bridge-core.sh $<TARGET_FILE:cocaine>)
 add_test(NAME mdns-protocol
   COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/mdns-probe.py)
 set_tests_properties(mdns-protocol PROPERTIES SKIP_RETURN_CODE 77)

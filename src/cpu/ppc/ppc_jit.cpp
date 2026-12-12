@@ -1964,7 +1964,12 @@ bool enabled() {
 
 }  // namespace
 
+namespace bridgeppc {
+void jit_flush();
+}
+
 void ppc_jit_invalidate(u32 addr, u64 size) {
+  bridgeppc::jit_flush();
   if (!g.base || !size) return;
   std::lock_guard<std::mutex> lk(g.mu);
   const u64 end = (u64)addr + size - 1;
@@ -2057,7 +2062,17 @@ void ppc_jit_report() {
   }
 }
 
+namespace bridgeppc {
+PPCStop jit_run(PPCState& s, u64 max_insns);
+void jit_flush();
+}
+
 PPCStop ppc_run(PPCState& s, u64 max_insns) {
+  const char* replacement_core = getenv("POWERPCBRIDGE_PPC_CORE");
+  if (replacement_core && std::strcmp(replacement_core, "bridge") == 0) {
+    if (!enabled() || ppc_debugging(s)) return ppc_interp(s, max_insns);
+    return bridgeppc::jit_run(s, max_insns);
+  }
   if (!enabled() || ppc_debugging(s)) return ppc_interp(s, max_insns);
 
   ppc_apply_rounding(s.fpscr);

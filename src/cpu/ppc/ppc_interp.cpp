@@ -305,7 +305,7 @@ bool ppc_debugging(const PPCState& s) {
 
 void ppc_apply_rounding(u32 fpscr) { apply_rounding(fpscr); }
 
-PPCStop ppc_interp(PPCState& s, u64 max_insns) {
+PPCStop legacy_ppc_interp(PPCState& s, u64 max_insns) {
   u8* const m = s.mem;
   u64 left = max_insns;
   u32 pc = s.pc;
