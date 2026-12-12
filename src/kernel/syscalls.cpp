@@ -70,6 +70,7 @@ const char* bsd_name(u32 n) {
     case 98: return "connect";
     case 133: return "sendto";
     case 116: return "gettimeofday";
+    case 180: return "kdebug_trace";
     case 117: return "getrusage";
     case 120: return "readv";
     case 121: return "writev";
@@ -1570,6 +1571,7 @@ SysRet Process::bsd_syscall(Thread& t, u32 num, SysArgs& a) {
       break;
     }
     case 81: r = SysRet::ok((u32)getpgrp()); break;
+    case 180: r = SysRet::ok(); break;  // kernel debug tracing is inactive
     case 82: {  // setpgid
       const int pid = a.i(), pgid = a.i();
       r = result(setpgid(pid, pgid));

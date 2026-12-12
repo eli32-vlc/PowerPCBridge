@@ -58,6 +58,7 @@ enum : s32 {
   kLookUp = 404,
   kParent = 406,
   kPostForkPing = 407,
+  kSpawn = 413,
 };
 constexpr u32 kUnknownService = 1102, kServiceActive = 1103;
 constexpr u32 kMigBadId = (u32)-303;
@@ -184,6 +185,8 @@ class Server {
   void launch(Job& job);
   void reply_code(mach_port_t to, s32 id, bool be, u32 code);
   void reply_port(mach_port_t to, s32 id, bool be, mach_port_t port, mach_msg_type_name_t how);
+  void reply_spawn(mach_port_t to, s32 id, bool be, const u8* ndr, pid_t pid, mach_port_t observer);
+  pid_t launch_spawned_job(const u8* data, size_t size, bool powerpc);
   void send(mach_port_t to, s32 id, bool be, const std::vector<u8>& guest, mach_port_t port,
             mach_msg_type_name_t how);
 
@@ -660,6 +663,150 @@ void Server::launch(Job& job) {
   log_info("started the daemon %s (process %d)", job.label.c_str(), (int)pid);
 }
 
+
+namespace launchdata {
+
+struct Value {
+  u64 type = 0;
+  u64 number = 0;
+  std::string text;
+  std::vector<Value> items;
+};
+
+u64 read64(const u8* p) {
+  u64 v = 0;
+  for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
+  return v;
+}
+
+bool parse(const u8* data, size_t size, size_t& at, Value& out) {
+  if (at + 24 > size) return false;
+  out.type = read64(data + at);
+  const u64 first = read64(data + at + 8);
+  const u64 second = read64(data + at + 16);
+  at += 24;
+  switch (out.type) {
+    case 1:
+    case 2: {  // dictionary or array
+      if (second > 10000 || at + second * 8 > size) return false;
+      at += second * 8;
+      for (u64 i = 0; i < second; i++) {
+        Value item;
+        if (!parse(data, size, at, item)) return false;
+        out.items.push_back(std::move(item));
+      }
+      return true;
+    }
+    case 7: {  // string
+      if (second > size || at + second + 1 > size) return false;
+      out.text.assign((const char*)data + at, second);
+      at += (second + 1 + 7) & ~(size_t)7;
+      return at <= size;
+    }
+    case 8: {  // opaque data
+      if (second > size || at + second > size) return false;
+      at += (second + 7) & ~(size_t)7;
+      return at <= size;
+    }
+    case 4:  // integer
+    case 5:  // real
+    case 6:  // boolean
+    case 9:  // errno
+      out.number = first;
+      return true;
+    default:
+      return true;
+  }
+}
+
+const Value* field(const Value& dict, const char* key) {
+  if (dict.type != 1) return nullptr;
+  for (size_t i = 0; i + 1 < dict.items.size(); i += 2) {
+    if (dict.items[i].text == key) return &dict.items[i + 1];
+  }
+  return nullptr;
+}
+
+}  // namespace launchdata
+
+// launchd's spawn request carries a packed job description. This compatibility
+// layer does not keep launchd jobs for applications; it starts the requested
+// guest program directly in the same session and returns a port that stands
+// for the job.
+pid_t Server::launch_spawned_job(const u8* data, size_t size, bool powerpc) {
+  size_t at = 0;
+  launchdata::Value root;
+  if (!data || !launchdata::parse(data, size, at, root) || root.type != 1) return 0;
+
+  const launchdata::Value* args_value = launchdata::field(root, "ProgramArguments");
+  if (!args_value || args_value->items.empty()) return 0;
+  std::vector<std::string> args;
+  for (const launchdata::Value& arg : args_value->items) args.push_back(arg.text);
+  const launchdata::Value* program = launchdata::field(root, "Program");
+  const std::string executable = program && !program->text.empty() ? program->text : args[0];
+  if (executable.empty() || executable[0] != '/') return 0;
+
+  bool ppc = powerpc;
+  if (const launchdata::Value* preference = launchdata::field(root, "BinaryOrderPreference")) {
+    for (const launchdata::Value& cpu : preference->items) {
+      if (cpu.number == 18) {
+        ppc = true;
+        break;
+      }
+      if (cpu.number == 7) {
+        ppc = false;
+        break;
+      }
+    }
+  }
+
+  std::vector<std::string> cmd = {self_path_, "--sysroot", sysroot_, "--prefer-arch", ppc ? "ppc" : "i386",
+                                  "--session", name_};
+  if (g_verbosity > 1) cmd.push_back("-v");
+  if (getenv("COCAINE_DAEMON_STRACE")) cmd.push_back("--strace");
+  if (const launchdata::Value* env = launchdata::field(root, "EnvironmentVariables")) {
+    for (size_t i = 0; i + 1 < env->items.size(); i += 2) {
+      cmd.push_back("--env");
+      cmd.push_back(env->items[i].text + "=" + env->items[i + 1].text);
+    }
+  }
+  cmd.push_back("--argv0");
+  cmd.push_back(args[0]);
+  cmd.push_back("--");
+  cmd.push_back(sysroot_ + executable);
+  for (size_t i = 1; i < args.size(); i++) cmd.push_back(args[i]);
+  std::vector<char*> argv;
+  for (std::string& s : cmd) argv.push_back(s.data());
+  argv.push_back(nullptr);
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, 1, log_path_.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+  posix_spawn_file_actions_adddup2(&actions, 1, 2);
+  if (const launchdata::Value* directory = launchdata::field(root, "WorkingDirectory")) {
+    if (!directory->text.empty() && directory->text[0] == '/') {
+      const std::string host_directory = sysroot_ + directory->text;
+      posix_spawn_file_actions_addchdir_np(&actions, host_directory.c_str());
+    }
+  }
+  posix_spawnattr_t attr;
+  posix_spawnattr_init(&attr);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP);
+  posix_spawnattr_setpgroup(&attr, 0);
+  pid_t pid = 0;
+  const int rc = posix_spawn(&pid, self_path_.c_str(), &actions, &attr, argv.data(), environ);
+  posix_spawnattr_destroy(&attr);
+  posix_spawn_file_actions_destroy(&actions);
+  if (rc != 0) {
+    log_warn("launchd spawn of %s failed: %s", executable.c_str(), strerror(rc));
+    return 0;
+  }
+  started_.push_back(pid);
+  log_info("launchd spawned %s (process %d)", executable.c_str(), (int)pid);
+  return pid;
+}
+
 // Replies travel the way all guest messages do: a guest message inside a host
 // one, with any port right as a host descriptor.
 void Server::send(mach_port_t to, s32 id, bool be, const std::vector<u8>& guest, mach_port_t port,
@@ -717,6 +864,17 @@ void Server::reply_port(mach_port_t to, s32 id, bool be, mach_port_t port,
   wr(&g[20], (u32)id, be);
   wr(&g[24], 1, be);  // one descriptor, which the receiving side fills in
   send(to, id, be, g, port, how);
+}
+
+void Server::reply_spawn(mach_port_t to, s32 id, bool be, const u8* ndr, pid_t pid, mach_port_t observer) {
+  std::vector<u8> g(52, 0);
+  wr(&g[0], kGuestComplex, be);
+  wr(&g[4], 52, be);
+  wr(&g[20], (u32)id, be);
+  wr(&g[24], 1, be);  // the observer port descriptor
+  memcpy(&g[40], ndr, 8);
+  wr(&g[48], (u32)pid, be);
+  send(to, id, be, g, observer, MACH_MSG_TYPE_MAKE_SEND);
 }
 
 // Answers the lookups that were waiting for `name`: with the port, or, if
@@ -787,18 +945,27 @@ void Server::handle(mach_msg_header_t* h) {
   const u8* const end = start + h->msgh_size;
   const u8* p = start + sizeof(mach_msg_header_t);
   std::vector<mach_port_t> ports;
+  std::vector<std::pair<const void*, size_t>> ool;
   const bool complex = h->msgh_bits & MACH_MSGH_BITS_COMPLEX;
   if (complex) {
     const u32 count = ((const mach_msg_body_t*)p)->msgh_descriptor_count;
     p += sizeof(mach_msg_body_t);
     for (u32 i = 0; i < count; i++) {
       const auto* d = (const mach_msg_descriptor_t*)p;
-      if (d->type.type != MACH_MSG_PORT_DESCRIPTOR) {  // nothing launchd is ever sent
+      if (d->type.type == MACH_MSG_PORT_DESCRIPTOR) {
+        ports.push_back(d->port.name);
+      } else if ((d->type.type == MACH_MSG_OOL_DESCRIPTOR || d->type.type == MACH_MSG_OOL_VOLATILE_DESCRIPTOR) &&
+                 h->msgh_id == kSpawn) {
+        ool.push_back({d->out_of_line.address, d->out_of_line.size});
+      } else {
         mach_msg_destroy(h);
         return;
       }
-      ports.push_back(d->port.name);
-      p += sizeof(mach_msg_port_descriptor_t);
+      if (d->type.type == MACH_MSG_PORT_DESCRIPTOR) {
+        p += sizeof(mach_msg_port_descriptor_t);
+      } else {
+        p += sizeof(mach_msg_ool_descriptor_t);
+      }
     }
   }
   const auto* meta = (const tunnel::Meta*)p;
@@ -1113,6 +1280,35 @@ void Server::handle(mach_msg_header_t* h) {
       mach_port_request_notification(self, sv.port, MACH_NOTIFY_DEAD_NAME, 0, notify_,
                                      MACH_MSG_TYPE_MAKE_SEND_ONCE, &previous);
       reply_code(reply, id + 100, be, KERN_SUCCESS);
+      break;
+    }
+    case kSpawn: {
+      auto guest32 = [&](u32 off) -> u32 {
+        if (off + 4 > meta->size) return 0;
+        u32 v;
+        memcpy(&v, g + off, 4);
+        return be ? __builtin_bswap32(v) : v;
+      };
+      const u32 descriptors = guest32(24);
+      const u32 ndr_at = 28 + descriptors * 12;
+      if (ool.empty() || ndr_at + 8 > meta->size) {
+        reply_code(reply, id + 100, be, EINVAL);
+        break;
+      }
+      const pid_t pid = launch_spawned_job((const u8*)ool[0].first, ool[0].second, big_endian_);
+      mach_vm_deallocate(self, (mach_vm_address_t)(uintptr_t)ool[0].first, (mach_vm_size_t)ool[0].second);
+      ool.clear();
+      if (pid <= 0) {
+        reply_code(reply, id + 100, be, EINVAL);
+        break;
+      }
+      mach_port_t observer = MACH_PORT_NULL;
+      if (mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &observer) != KERN_SUCCESS ||
+          mach_port_insert_right(self, observer, observer, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
+        reply_code(reply, id + 100, be, kUnknownService);
+        break;
+      }
+      reply_spawn(reply, id + 100, be, g + ndr_at, pid, observer);
       break;
     }
     case 409:  // subset: a private branch of the directory, for services that should

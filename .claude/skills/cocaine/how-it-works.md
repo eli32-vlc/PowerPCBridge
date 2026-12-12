@@ -167,7 +167,10 @@ Moved from the README on 2026-11-18. The design of each piece, with the reasons;
   root, and their messages are stamped as root's, because both they and
   their clients check. A daemon can collect its ports either of the two ways
   `launchd` offers: by name over Mach, or by asking on the socket every job
-  is started with. Pasteboard lookups wait until `pboard` checks in, because
+  is started with. Its MIG spawn request unpacks the job dictionary carried
+  out of line, starts the program in the same session with its arguments,
+  environment and architecture preference, and answers with the child pid
+  and an observer port. Pasteboard lookups wait until `pboard` checks in, because
   its clients need the shared memory it creates during startup. The guest
   viewer bridges plain text, RTF, HTML, TIFF/PNG/JPEG images and file URLs between the guest pasteboard and the macOS general
   pasteboard (`src/viewer/clipboard.mm` and `clipboard_guest.py`); the
