@@ -621,8 +621,9 @@ void Process::share_display(u32 addr, u64 shared_bytes) {
       posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
       posix_spawn_file_actions_addclose(&actions, ends[0]);
     }
-    pid_t pid;
-    posix_spawn(&pid, self.c_str(), &actions, nullptr, argv, environ);
+    pid_t pid = -1;
+    const int spawned = posix_spawn(&pid, self.c_str(), &actions, nullptr, argv, environ);
+    if (spawned != 0) log_warn("could not start the viewer: %s", strerror(spawned));
     posix_spawn_file_actions_destroy(&actions);
     if (ends[1] >= 0) close(ends[1]);
     if (ends[0] >= 0) {

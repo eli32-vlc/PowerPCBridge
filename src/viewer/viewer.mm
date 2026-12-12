@@ -499,9 +499,16 @@ void reexec_viewer_named_for_guest(const char* path, const std::string& session,
   const std::string pattern = std::string(tmp) + "cocaine-viewer-XXXXXX";
   std::vector<char> dir(pattern.begin(), pattern.end());
   dir.push_back(0);
-  if (!mkdtemp(dir.data())) return;
+  if (!mkdtemp(dir.data())) {
+    fprintf(stderr, "cocaine: cannot name the viewer for the guest application: %s\n", strerror(errno));
+    return;
+  }
   const std::string link = std::string(dir.data()) + "/" + name;
-  if (symlink(self.c_str(), link.c_str()) != 0) return;
+  if (symlink(self.c_str(), link.c_str()) != 0) {
+    fprintf(stderr, "cocaine: cannot link the viewer as %s: %s\n", name.c_str(), strerror(errno));
+    rmdir(dir.data());
+    return;
+  }
   setenv("COCAINE_VIEWER_NAMED", "1", 1);
   setenv("COCAINE_VIEWER_LINK", link.c_str(), 1);
   std::string sessionFlag = "--session", rootFlag = "--sysroot", viewFlag = "--view";
@@ -511,19 +518,40 @@ void reexec_viewer_named_for_guest(const char* path, const std::string& session,
   char* argv[] = {executable.data(), sessionFlag.data(), sessionValue.data(),
                   rootFlag.data(), rootValue.data(), viewFlag.data(), fileValue.data(), nullptr};
   execv(link.c_str(), argv);
+  fprintf(stderr, "cocaine: cannot restart the viewer as %s: %s\n", link.c_str(), strerror(errno));
+}
+
+static void remove_viewer_link(const char* link) {
+  if (!link) return;
+  unlink(link);
+  rmdir((std::string(link).substr(0, std::string(link).find_last_of('/'))).c_str());
+}
+
+static std::string viewer_link_to_remove;
+
+static void remove_viewer_link_at_exit() {
+  remove_viewer_link(viewer_link_to_remove.c_str());
 }
 
 int run_viewer(const char* path, const std::string& session,
                const std::string& self, const std::string& sysroot) {
+  const bool viewer_debug = getenv("COCAINE_VIEWER_DEBUG") != nullptr;
+  if (viewer_debug) fprintf(stderr, "cocaine: viewer starting for session %s\n", session.c_str());
+  // macOS looks the running executable up while AppKit starts. The name has
+  // to stay on disk for the lifetime of the viewer, not just through exec.
   if (const char* link = getenv("COCAINE_VIEWER_LINK")) {
-    unlink(link);
-    rmdir((std::string(link).substr(0, std::string(link).find_last_of('/'))).c_str());
+    viewer_link_to_remove = link;
+    atexit(remove_viewer_link_at_exit);
     unsetenv("COCAINE_VIEWER_LINK");
   }
   if (seamless_viewer_enabled()) reexec_viewer_named_for_guest(path, session, self, sysroot);
+  if (viewer_debug) fprintf(stderr, "cocaine: viewer opening display %s\n", path);
   const int fd = open(path, O_RDONLY);
   struct stat st;
-  if (fd < 0 || fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(DisplayFileHeader)) return 1;
+  if (fd < 0 || fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(DisplayFileHeader)) {
+    fprintf(stderr, "cocaine: cannot open viewer display %s: %s\n", path, strerror(errno));
+    return 1;
+  }
   const uint8_t* map = (const uint8_t*)mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
   if (map == MAP_FAILED) return 1;
   const DisplayFileHeader* head = (const DisplayFileHeader*)map;
@@ -535,8 +563,10 @@ int run_viewer(const char* path, const std::string& session,
   }
   unlink(path);  // it lives on for as long as the two programs have it mapped
 
-  if (seamless_viewer_enabled())
+  if (seamless_viewer_enabled()) {
+    if (viewer_debug) fprintf(stderr, "cocaine: viewer entering seamless mode\n");
     return run_seamless_viewer(map, (size_t)st.st_size, head, session, self, sysroot);
+  }
 
   @autoreleasepool {
     [NSApplication sharedApplication];
