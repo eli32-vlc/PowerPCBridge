@@ -166,6 +166,8 @@ struct Context {
   u32 connection = 0, window = 0, surface = 0;
   u32 display = 0;
   u32 private_client_storage = 0;
+  u32 pixel_format = 0;
+  int virtual_screen = 0;
   u32 surface_color_space = 0, surface_provider = 0;
   u32 surface_rect = 0, window_rect = 0, guest_frame = 0, guest_frame_size = 0;
   float surface_x = 0, surface_y = 0;
@@ -681,6 +683,7 @@ u32 create_context(GuestCall& c, u32 format, u32 share) {
   }
   std::lock_guard<std::mutex> lk(g_mu);
   x->handle = g_next_handle += 0x10;
+  x->pixel_format = format;
   g_contexts[x->handle] = x;
   agl_error(kCGLNoError, "creating a context");
   return x->handle;
@@ -1189,6 +1192,7 @@ void cglUpdateContext(GuestCall& c) {
   c.ret(!x->surface || resize_to_surface(c, x) ? kCGLNoError : kCGLBadDrawable);
 }
 
+constexpr u32 kCGLCPClientStorageLegacy = 226;
 constexpr u32 kCGLCPPrivateGuestStorage = 1236;
 
 void cglSetParameter(GuestCall& c) {
@@ -1199,7 +1203,7 @@ void cglSetParameter(GuestCall& c) {
   if (it == g_contexts.end()) return c.ret(kCGLBadContext);
   if (!address || !c.mem.range_ok(address, 4, GuestMemory::kRead)) return c.ret(kCGLBadAddress);
   const u32 value = c.mem.r32(address);
-  if (parameter == kCGLCPPrivateGuestStorage) {
+  if (parameter == kCGLCPClientStorageLegacy || parameter == kCGLCPPrivateGuestStorage) {
     it->second->private_client_storage = value;
     return c.ret(kCGLNoError);
   }
@@ -1215,12 +1219,65 @@ void cglGetParameter(GuestCall& c) {
   const auto it = g_contexts.find(handle);
   if (it == g_contexts.end()) return c.ret(kCGLBadContext);
   if (!address || !c.mem.range_ok(address, 4, GuestMemory::kWrite)) return c.ret(kCGLBadAddress);
-  if (parameter == kCGLCPPrivateGuestStorage) {
+  if (parameter == kCGLCPClientStorageLegacy || parameter == kCGLCPPrivateGuestStorage) {
     c.mem.w32(address, it->second->private_client_storage);
+    return c.ret(kCGLNoError);
+  }
+  if (parameter == kCGLCPSwapInterval) {
+    c.mem.w32(address, 0);
+    return c.ret(kCGLNoError);
+  }
+  if (parameter == 314) {  // kCGLCPHasDrawable
+    c.mem.w32(address, it->second->surface || it->second->display || it->second->port ? 1 : 0);
     return c.ret(kCGLNoError);
   }
   log_warn("OpenGL: CGL context parameter %u is not supported", parameter);
   c.ret(kCGLBadEnumeration);
+}
+
+
+void cglGetVirtualScreen(GuestCall& c) {
+  Context* x = context_of(c.i());
+  if (!x) return c.ret(10004);
+  c.ret((u32)x->virtual_screen);
+}
+
+void cglSetVirtualScreen(GuestCall& c) {
+  Context* x = context_of(c.i());
+  if (!x) return c.ret(kCGLBadContext);
+  x->virtual_screen = (int)(s32)c.i();
+  c.ret(kCGLNoError);
+}
+
+void cglGetPixelFormat(GuestCall& c) {
+  Context* x = context_of(c.i());
+  c.ret(x ? x->pixel_format : 0);
+}
+
+void cglLockContext(GuestCall& c) {
+  Context* x = context_of(c.i());
+  c.ret(x ? CGLLockContext(x->cgl) : kCGLBadContext);
+}
+
+void cglUnlockContext(GuestCall& c) {
+  Context* x = context_of(c.i());
+  c.ret(x ? CGLUnlockContext(x->cgl) : kCGLBadContext);
+}
+
+void cglGetVersion(GuestCall& c) {
+  const u32 major = c.i(), minor = c.i();
+  if (major && c.mem.range_ok(major, 4, GuestMemory::kWrite)) c.mem.w32(major, 1);
+  if (minor && c.mem.range_ok(minor, 4, GuestMemory::kWrite)) c.mem.w32(minor, 2);
+}
+
+void cglAreContextsShared(GuestCall& c) {
+  Context* a = context_of(c.i());
+  Context* b = context_of(c.i());
+  c.ret(a && b && a->textures == b->textures);
+}
+
+void cglErrorString(GuestCall& c) {
+  aglErrorString(c);
 }
 
 void cglFlushDrawable(GuestCall& c) {
@@ -2711,6 +2768,14 @@ const HookSpec kCGL[] = {
     {"CGLUpdateContext", cglUpdateContext},
     {"CGLSetParameter", cglSetParameter},
     {"CGLGetParameter", cglGetParameter},
+    {"CGLGetVirtualScreen", cglGetVirtualScreen},
+    {"CGLSetVirtualScreen", cglSetVirtualScreen},
+    {"CGLGetPixelFormat", cglGetPixelFormat},
+    {"CGLLockContext", cglLockContext},
+    {"CGLUnlockContext", cglUnlockContext},
+    {"CGLGetVersion", cglGetVersion},
+    {"CGLAreContextsShared", cglAreContextsShared},
+    {"CGLErrorString", cglErrorString},
     {"CGLFlushDrawable", cglFlushDrawable},
 };
 

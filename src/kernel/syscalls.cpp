@@ -1079,11 +1079,11 @@ SysRet Process::bsd_syscall(Thread& t, u32 num, SysArgs& a) {
 
     // ---- identity ----
     case 20: r = SysRet::ok((u32)getpid()); break;
-    case 24: r = SysRet::ok(opt_.as_root ? ids_[0].load() : getuid()); break;
-    case 25: r = SysRet::ok(opt_.as_root ? ids_[1].load() : geteuid()); break;
+    case 24: r = SysRet::ok(ids_[0].load()); break;
+    case 25: r = SysRet::ok(ids_[1].load()); break;
     case 39: r = SysRet::ok((u32)getppid()); break;
-    case 43: r = SysRet::ok(opt_.as_root ? ids_[3].load() : getegid()); break;
-    case 47: r = SysRet::ok(opt_.as_root ? ids_[2].load() : getgid()); break;
+    case 43: r = SysRet::ok(ids_[3].load()); break;
+    case 47: r = SysRet::ok(ids_[2].load()); break;
     case 327: r = SysRet::ok(0); break;  // issetugid
     case 79: {  // getgroups
       const int max = a.i();

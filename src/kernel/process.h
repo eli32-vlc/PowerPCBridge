@@ -390,9 +390,9 @@ class Process {
   bool owns_bootstrap_ = false;
   std::string session_name_;  // empty until the session has a server
   std::atomic<uint32_t*> pacing_control_{nullptr};
-  // For a guest told it is root: the user and group it has since switched
-  // itself to (real and effective of each). A daemon drops to a lesser user
-  // and takes root back, and expects both to work.
+  // Guest user and group identity (real and effective of each). Executing a
+  // setuid or setgid program changes the effective id, and a root daemon can
+  // drop to a lesser user and take root back.
   std::atomic<u32> ids_[4] = {};
   std::mutex session_mu_;
   // Messages received but too big for the buffer the guest offered, kept for

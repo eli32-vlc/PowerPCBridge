@@ -7,6 +7,7 @@
 #include "kernel/protect.h"
 
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <ctime>
@@ -41,6 +42,20 @@ u8 prot_bits(u32 vmprot) {
 
 Process::Process(Arch arch, GuestMemory& mem, const Options& opt)
     : arch_(arch), mem_(mem), opt_(opt) {
+  ids_[0] = opt_.as_root ? 0 : (u32)getuid();
+  ids_[1] = opt_.as_root ? 0 : (u32)geteuid();
+  ids_[2] = opt_.as_root ? 0 : (u32)getgid();
+  ids_[3] = opt_.as_root ? 0 : (u32)getegid();
+  if (getenv("COCAINE_ACCESSIBILITY_BROKER")) ids_[3] = 90;
+  if (const char* inherited = getenv("COCAINE_GUEST_IDS")) {
+    unsigned uid, euid, gid, egid;
+    if (sscanf(inherited, "%u,%u,%u,%u", &uid, &euid, &gid, &egid) == 4) {
+      ids_[0] = uid;
+      ids_[1] = euid;
+      ids_[2] = gid;
+      ids_[3] = egid;
+    }
+  }
   // The kernel objects every process can name from the start.
   setup_ports(main_);
   // Signals that whoever started this process had ignored stay ignored, and
@@ -136,6 +151,11 @@ bool Process::load(const MachImage& exe, const std::vector<std::string>& host_ar
   // A program inside the system root sees itself at its Mac OS X path.
   std::vector<std::string> argv = host_argv;
   exe_path_ = guest_path(argv[0]);
+  struct stat st;
+  if (stat(argv[0].c_str(), &st) == 0) {
+    if (st.st_mode & S_ISUID) ids_[1] = st.st_uid;
+    if (st.st_mode & S_ISGID) ids_[3] = st.st_gid;
+  }
   const size_t slash = exe_path_.rfind('/');
   proc_name_ = exe_path_.substr(slash == std::string::npos ? 0 : slash + 1, 32);
   {

@@ -24,6 +24,7 @@
 #include "viewer/picker.h"
 #include "viewer/viewer.h"
 #include "viewer/clipboard.h"
+#include "viewer/seamless.h"
 #include "session/pacing.h"
 
 enum class ViewerScale { Actual, Integer, Fit };
@@ -69,8 +70,12 @@ bool configure_host_display(std::string& error) {
   if (getenv("COCAINE_DISPLAY")) return true;
   @autoreleasepool {
     NSScreen* screen = NSScreen.mainScreen;
-    const NSSize size = screen ? default_guest_display(
-        NSMakeSize(screen.visibleFrame.size.width - 40, screen.visibleFrame.size.height - 60))
+    const char* seamless = getenv("COCAINE_SEAMLESS");
+    const bool mirror_windows = seamless && strcmp(seamless, "0") != 0;
+    const NSSize size = screen ? (mirror_windows ? screen.frame.size
+                                                 : default_guest_display(
+                                                       NSMakeSize(screen.visibleFrame.size.width - 40,
+                                                                  screen.visibleFrame.size.height - 60)))
                                : NSMakeSize(1280, 800);
     if (!screen) fprintf(stderr, "cocaine: no host screen; using a 1280x800 guest display\n");
     char value[32];
@@ -473,6 +478,9 @@ int run_viewer(const char* path, const std::string& session,
     return 1;
   }
   unlink(path);  // it lives on for as long as the two programs have it mapped
+
+  if (seamless_viewer_enabled())
+    return run_seamless_viewer(map, (size_t)st.st_size, head, session, self, sysroot);
 
   @autoreleasepool {
     [NSApplication sharedApplication];

@@ -23,6 +23,7 @@
 
 #include <cerrno>
 #include <climits>
+#include <algorithm>
 
 #include "kernel/hooks.h"
 #include "kernel/process.h"
@@ -220,6 +221,15 @@ SysRet Process::sys_execve(const std::string& path, u32 argv, u32 envp,
   cmd.push_back("--");
   cmd.push_back(host);
   for (size_t i = 1; i < args.size(); i++) cmd.push_back(args[i]);
+
+  char inherited_ids[80];
+  snprintf(inherited_ids, sizeof inherited_ids, "COCAINE_GUEST_IDS=%u,%u,%u,%u", ids_[0].load(), ids_[1].load(),
+           ids_[2].load(), ids_[3].load());
+  host_env.erase(std::remove_if(host_env.begin(), host_env.end(), [](const std::string& value) {
+                   return value.compare(0, 18, "COCAINE_GUEST_IDS=") == 0;
+                 }),
+                 host_env.end());
+  host_env.push_back(inherited_ids);
 
   std::vector<char*> c_cmd, c_env;
   for (std::string& s : cmd) c_cmd.push_back(s.data());

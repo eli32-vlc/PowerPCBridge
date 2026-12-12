@@ -301,7 +301,7 @@ int main(int argc, char** argv) {
   // Variables meant for the guest's own dyld come in through --env.
   std::vector<std::string> guest_env;
   for (char** e = environ; *e; e++) {
-    if (strncmp(*e, "DYLD_", 5) != 0) guest_env.push_back(*e);
+    if (strncmp(*e, "DYLD_", 5) != 0 && strncmp(*e, "COCAINE_GUEST_IDS=", 18) != 0 && strncmp(*e, "COCAINE_ACCESSIBILITY_BROKER=", 29) != 0) guest_env.push_back(*e);
   }
   guest_env.insert(guest_env.end(), extra_env.begin(), extra_env.end());
 

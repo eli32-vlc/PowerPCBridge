@@ -11,10 +11,14 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${CMAKE_SOURCE_DIR}/src/viewer/clipboard_guest.py")
+  "${CMAKE_SOURCE_DIR}/src/viewer/clipboard_guest.py"
+  "${CMAKE_SOURCE_DIR}/src/viewer/windowprobe_guest.py")
 file(READ "${CMAKE_SOURCE_DIR}/src/viewer/clipboard_guest.py" clipboard_guest)
 file(WRITE "${CMAKE_BINARY_DIR}/clipboard_guest.inc"
   "R\"COCAINE_GUEST(${clipboard_guest})COCAINE_GUEST\"")
+file(READ "${CMAKE_SOURCE_DIR}/src/viewer/windowprobe_guest.py" windowprobe_guest)
+file(WRITE "${CMAKE_BINARY_DIR}/windowprobe_guest.inc"
+  "R\"COCAINE_GUEST(${windowprobe_guest})COCAINE_GUEST\"")
 
 add_executable(cocaine
   src/main.cpp
@@ -50,6 +54,7 @@ add_executable(cocaine
   src/viewer/viewer.mm
   src/viewer/picker.mm
   src/viewer/clipboard.mm
+  src/viewer/seamless.mm
   src/kernel/threads.cpp
   src/kernel/processes.cpp
   src/kernel/signals.cpp
@@ -81,7 +86,7 @@ set_source_files_properties(
   src/cpu/x86/sse.cpp
   PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-frounding-math")
 
-set_source_files_properties(src/viewer/viewer.mm src/viewer/picker.mm src/viewer/clipboard.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+set_source_files_properties(src/viewer/viewer.mm src/viewer/picker.mm src/viewer/clipboard.mm src/viewer/seamless.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_link_libraries(cocaine PRIVATE "-framework CoreFoundation" "-framework IOKit" "-framework Cocoa" "-framework UniformTypeIdentifiers" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO" "-framework OpenGL" "-framework OpenAL" "-framework AudioToolbox" "-framework AudioUnit" "-framework CoreAudio")
 
 enable_testing()
@@ -114,7 +119,7 @@ add_executable(ppc-jit-oracle-test tests/ppc-jit-oracle.cpp
   src/cpu/bridge/ppc_vector.cpp src/cpu/bridge/ppc_jit.cpp)
 target_include_directories(ppc-jit-oracle-test PRIVATE src)
 add_test(NAME ppc-jit-oracle COMMAND ppc-jit-oracle-test)
-add_executable(viewer-resize-test tests/viewer-resize.mm src/viewer/clipboard.mm src/session/pacing.cpp src/log.cpp)
+add_executable(viewer-resize-test tests/viewer-resize.mm src/viewer/clipboard.mm src/viewer/seamless.mm src/session/pacing.cpp src/log.cpp)
 target_include_directories(viewer-resize-test PRIVATE src "${CMAKE_BINARY_DIR}")
 set_source_files_properties(tests/viewer-resize.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_link_libraries(viewer-resize-test PRIVATE "-framework Cocoa" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO")

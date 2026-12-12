@@ -613,10 +613,57 @@ void display_mode_selected(GuestCall& c) {
   if (!r && !found) log_warn("cannot read the virtual display's selected mode");
   c.ret(r);
 }
+
+u32 f32bits(float v) {
+  u32 bits;
+  memcpy(&bits, &v, 4);
+  return bits;
+}
+
+bool seamless_windows_enabled() {
+  const char* value = getenv("COCAINE_SEAMLESS");
+  return value && strcmp(value, "0") != 0;
+}
+
+void disable_window_shadow(GuestCall& c, u32 cid, u32 wid) {
+  if (!wid || !seamless_windows_enabled()) return;
+  const u32 set = c.symbol("CGSSetWindowTags");
+  const u32 tags = c.scratch(8);
+  if (!set || !tags) return;
+  c.mem.w32(tags, 1u << 3);  // kCGSDisableShadowTagBit
+  c.mem.w32(tags + 4, 0);
+  c.process.call_guest(c.thread, set, {cid, wid, tags, 32});
+}
+
+void window_created(GuestCall& c) {
+  const u32 cid = c.i(), backing = c.i();
+  const float left = c.f(), top = c.f();
+  const u32 region = c.i(), out = c.i();
+  const u32 r = c.process.call_guest_args(c.thread, c.original(),
+                                          {{cid}, {backing}, {f32bits(left), true},
+                                           {f32bits(top), true}, {region}, {out}});
+  if (!r && c.mem.range_ok(out, 4)) disable_window_shadow(c, cid, c.mem.r32(out));
+  c.ret(r);
+}
+
+void opaque_window_created(GuestCall& c) {
+  const u32 cid = c.i(), backing = c.i();
+  const float left = c.f(), top = c.f();
+  const u32 region = c.i(), opaque = c.i(), unknown = c.i(), tags = c.i(), tag_size = c.i(), out = c.i();
+  const u32 r = c.process.call_guest_args(c.thread, c.original(),
+                                          {{cid}, {backing}, {f32bits(left), true},
+                                           {f32bits(top), true}, {region}, {opaque}, {unknown},
+                                           {tags}, {tag_size}, {out}});
+  if (!r && c.mem.range_ok(out, 4)) disable_window_shadow(c, cid, c.mem.r32(out));
+  c.ret(r);
+}
+
 const HookSpec kDisplay[] = {{"CGXUpdateDisplay", display_updated, true},
-                             {"VFBSelectMode", display_mode_selected, true}};
+                             {"VFBSelectMode", display_mode_selected, true},
+                             {"CGSNewWindow", window_created, true},
+                             {"CGSNewWindowWithOpaqueShape", opaque_window_created, true}};
 const HookLibrary kDisplayLibraries[] = {
-    {"/CoreGraphics.framework/Versions/A/CoreGraphics", "", kDisplay, 2, true},
+    {"/CoreGraphics.framework/Versions/A/CoreGraphics", "", kDisplay, 4, true},
 };
 }  // namespace
 const HookLibrary* display_hook_libraries(size_t& n) {
