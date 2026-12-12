@@ -540,7 +540,7 @@ final class AppModel: ObservableObject {
     runLog.add("cocaine \(args.joined(separator: " "))")
     running = true
     stopPressed = false
-    var environment = ["COCAINE_SYSROOT": sysrootPath]
+    var environment = ["COCAINE_SYSROOT": sysrootPath, "COCAINE_SEAMLESS": "1"]
     if let display = Self.displayForRun(target, inherited: Shell.environment) {
       environment["COCAINE_DISPLAY"] = display
       runLog.add("Using an 800 x 600 display for Ghost Recon Demo...")
