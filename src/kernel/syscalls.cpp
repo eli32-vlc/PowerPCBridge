@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <cstring>
 
 #include <vector>
 
@@ -463,7 +464,31 @@ SysRet Process::sys_mmap(u32 addr, u32 len, u32 prot, u32 flags, s32 fd, u64 off
 
 // The 32-bit layouts of struct stat: the original one, and the "64-bit inode"
 // one that the stat64 calls return.
-void Process::write_stat(u32 buf, const struct stat& st, bool wide) {
+static bool root_owned_system_path(const std::string& sysroot, const std::string& host) {
+  if (sysroot.empty() || host.compare(0, sysroot.size(), sysroot) != 0) return false;
+  if (host.size() > sysroot.size() && host[sysroot.size()] != '/') return false;
+  const std::string rel = host.substr(sysroot.size());
+  for (const char* base : {"/private/var/tmp/mds/", "/var/tmp/mds/"}) {
+    const size_t n = strlen(base);
+    if (rel.compare(0, n, base) == 0 && rel.size() > n) {
+      const size_t end = rel.find('/', n);
+      const std::string first = rel.substr(n, end == std::string::npos ? std::string::npos : end - n);
+      if (!first.empty() && first.find_first_not_of("0123456789") == std::string::npos) return false;
+    }
+  }
+  static const char* const dirs[] = {
+      "/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private/etc",
+      "/private/var/db", "/private/var/run", "/private/var/log", "/private/var/tmp/mds",
+      "/var/db", "/var/run", "/var/log", "/var/tmp/mds",
+  };
+  for (const char* dir : dirs) {
+    const size_t n = strlen(dir);
+    if (rel.compare(0, n, dir) == 0 && (rel.size() == n || rel[n] == '/')) return true;
+  }
+  return false;
+}
+
+void Process::write_stat(u32 buf, const struct stat& st, bool wide, bool root_owned) {
   GuestWriter w(mem_, buf);
   w.u32_((u32)st.st_dev);
   if (wide) {
@@ -477,7 +502,7 @@ void Process::write_stat(u32 buf, const struct stat& st, bool wide) {
   }
   // A daemon told it is root finds the files it made (really ours) to be
   // root's, as it expects of them.
-  const bool ours = opt_.as_root && st.st_uid == getuid();
+  const bool ours = root_owned || (opt_.as_root && st.st_uid == getuid());
   w.u32_(ours ? 0 : st.st_uid);
   w.u32_(ours ? 0 : st.st_gid);
   w.u32_((u32)st.st_rdev);
@@ -504,7 +529,7 @@ SysRet Process::sys_stat(const std::string& path, u32 buf, bool follow, bool wid
   const std::string host = host_path(path, follow);
   if ((follow ? stat(host.c_str(), &st) : lstat(host.c_str(), &st)) != 0) return SysRet::err(errno);
   if (!mem_.range_ok(buf, wide ? 108 : 96)) return SysRet::err(EFAULT);
-  write_stat(buf, st, wide);
+  write_stat(buf, st, wide, root_owned_system_path(opt_.sysroot, host));
   return SysRet::ok();
 }
 
@@ -1834,8 +1859,10 @@ SysRet Process::bsd_syscall(Thread& t, u32 num, SysArgs& a) {
       }
       break;
     }
-    case 350:  // audit
+    case 350:  // audit: accept records from securityd; this kernel has no audit log
     case 351:  // auditon
+      r = opt_.as_root ? SysRet::ok() : SysRet::err(EPERM);
+      break;
     case 353:  // getauid
     case 355:  // getaudit
     case 357:  // getaudit_addr

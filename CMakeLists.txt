@@ -87,7 +87,7 @@ set_source_files_properties(
   PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-frounding-math")
 
 set_source_files_properties(src/viewer/viewer.mm src/viewer/picker.mm src/viewer/clipboard.mm src/viewer/seamless.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-target_link_libraries(cocaine PRIVATE "-framework CoreFoundation" "-framework IOKit" "-framework Cocoa" "-framework UniformTypeIdentifiers" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO" "-framework OpenGL" "-framework OpenAL" "-framework AudioToolbox" "-framework AudioUnit" "-framework CoreAudio")
+target_link_libraries(cocaine PRIVATE "-framework CoreFoundation" "-framework IOKit" "-framework Cocoa" "-framework UniformTypeIdentifiers" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO" "-framework OpenGL" "-framework OpenAL" "-framework AudioToolbox" "-framework AudioUnit" "-framework CoreAudio" "-framework SystemConfiguration")
 
 enable_testing()
 add_executable(guest-memory-test tests/guest-memory.cpp src/mem/guest_memory.cpp)
