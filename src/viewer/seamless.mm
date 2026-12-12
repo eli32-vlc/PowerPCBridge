@@ -218,7 +218,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   double scrollX, scrollY;
   double moveX, moveY;
   BOOL titleDrag;
-  NSPoint downScreen, downWindowOrigin;
+  NSPoint downScreen;
   double downGuestX, downGuestY;
 }
 - (BOOL)show;
@@ -364,12 +364,11 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
 - (void)mouseDown:(NSEvent*)event {
   const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
   downScreen = NSEvent.mouseLocation;
-  downWindowOrigin = self.window.frame.origin;
   downGuestX = guestX + p.x;
   downGuestY = guestY + self.bounds.size.height - p.y;
   // Leopard's standard draggable title area is the top strip of the guest
-  // window. Moving the host mirror with the same delta keeps the pointer
-  // inside it, so the drag events sent to the guest do not clamp at its edge.
+  // window. Its drag needs absolute pointer movement because the pointer can
+  // leave the host mirror before the guest's new window position arrives.
   titleDrag = downGuestY >= guestY && downGuestY < guestY + 24;
   [self send:1 event:event];
 }
@@ -388,7 +387,6 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   const NSPoint screen = NSEvent.mouseLocation;
   const double dx = screen.x - downScreen.x;
   const double dy = screen.y - downScreen.y;
-  [self.window setFrameOrigin:NSMakePoint(downWindowOrigin.x + dx, downWindowOrigin.y + dy)];
   [self send:6 event:event x:downGuestX + dx y:downGuestY - dy];
 }
 - (void)rightMouseDragged:(NSEvent*)event { [self send:7 event:event]; }
