@@ -144,6 +144,9 @@ set_tests_properties(preview-clipboard PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 16
 add_test(NAME launchd-spawn COMMAND sh ${CMAKE_SOURCE_DIR}/tests/launchd-spawn.sh
   $<TARGET_FILE:cocaine> "${CMAKE_SOURCE_DIR}/sysroots/10.5")
 set_tests_properties(launchd-spawn PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+add_test(NAME launchd-open COMMAND sh ${CMAKE_SOURCE_DIR}/tests/launchd-open.sh
+  $<TARGET_FILE:cocaine> "${CMAKE_SOURCE_DIR}/sysroots/10.5")
+set_tests_properties(launchd-open PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 # The ARM64 instruction encodings the PowerPC translator emits, against the
 # system's assembler.
 add_test(NAME arm64-encodings
