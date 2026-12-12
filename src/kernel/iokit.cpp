@@ -389,6 +389,14 @@ bool Process::iokit_rpc(u32 name, const KPort& port, u32 msg, u32 size, std::vec
       if (it != kports_.end()) it->second.item = it->second.initial_item;
       return code(KERN_SUCCESS);
     }
+    case 2834: {  // io_iterator_is_valid: this registry does not change under one
+      Message m(be, local, id + 100);
+      m.ndr();
+      m.put(KERN_SUCCESS);
+      m.put(1);
+      reply = m.finish();
+      return true;
+    }
     case 2816:  // io_service_close
       return code(KERN_SUCCESS);
     case 2804: {  // io_service_get_matching_services(what to match) -> iterator
