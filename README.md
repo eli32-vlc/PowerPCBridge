@@ -2,20 +2,18 @@
 
 PowerPCBridge runs Leopard-era Mac software on modern Apple silicon Macs without a virtual machine, a booted guest system or a full-machine disk image.
 
-The compatibility engine loads each old program into an ordinary macOS process, translates PowerPC or 32-bit Intel instructions to ARM64, runs the program with Apple's own Mac OS X 10.5 userland, and answers the old kernel interface in the bridge. The guest desktop appears in a native macOS window.
+The compatibility engine loads each old program into an ordinary macOS process, translates PowerPC or 32-bit Intel instructions to ARM64, runs the program with Apple's own Mac OS X 10.5 userland, and answers the old kernel interface in the bridge. Compatible guest windows appear as individual macOS windows, with their menus mirrored into the real menu bar. The full desktop viewer remains available as a diagnostic fallback.
 
 ## What the launcher does
 
-PowerPCBridge.app uses a CrossOver-style three-pane layout:
-
-- applications and environment sections in the left sidebar;
-- application details, compatibility checks and output in the center;
-- environment status, architecture selection, networking and actions in the right inspector.
+PowerPCBridge.app organizes each Leopard environment as a bottle. The sidebar selects bottles and advanced maintenance pages. The bottle view keeps applications, system import state, run settings and compatibility results in separate sections.
 
 The launcher can:
 
 - build the compatibility engine;
 - import a Leopard system root from your own Mac OS X 10.5 install DVD image;
+- install applications, simple installer packages and application disk images into a bottle;
+- create double-clickable application shortcuts under `/Applications/PowerPCBridge`;
 - inspect PowerPC, 32-bit Intel, universal and PEF/CFM binaries;
 - inspect linked Mach-O libraries and report files missing from the Leopard system root;
 - run programs as PowerPC, 32-bit Intel or automatic;
@@ -53,9 +51,10 @@ PowerPC programs do not need Intel SMC keys. The keys are only needed for Leopar
 cmake -S . -B build -G Ninja
 cmake --build build
 sh gui/build.sh
+sh gui/package-dmg.sh
 ```
 
-The launcher is written to `gui/build/PowerPCBridge.app`.
+The launcher is written to `gui/build/PowerPCBridge.app`. The distributable disk image is written to `gui/build/PowerPCBridge.dmg` and uses a drag-to-Applications layout.
 
 ## Import Leopard and run a program
 
@@ -83,7 +82,7 @@ The repository includes freestanding PowerPC and 32-bit Intel guest binaries, so
 
 The engine already runs Leopard command-line tools, Cocoa and Carbon applications, games, sound, OpenGL, OpenAL, file sharing through mounted volumes, and the guest window server.
 
-Known upstream limitations include incomplete QuickTime support, incomplete Launch Services application launching, no Finder or Dock, limited routing socket support, and a single window for the whole guest desktop.
+Known limitations include incomplete QuickTime support, no Finder or Dock, limited routing socket support, incomplete behavior in some complex text-editing layouts, and installer packages that depend on custom installer scripts. Simple package payloads, application bundles and application disk images install through the launcher.
 
 ## License and provenance
 
