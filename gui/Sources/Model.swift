@@ -160,6 +160,10 @@ final class AppModel: ObservableObject {
     return path
   }
 
+  static var usesBundledEngine: Bool {
+    bundledEngine != nil && enclosingCheckout() == nil
+  }
+
   static var bundledImporter: String? {
     guard let path = Bundle.main.resourceURL?.appendingPathComponent("import-sysroot.sh").path,
           FileManager.default.fileExists(atPath: path) else { return nil }
