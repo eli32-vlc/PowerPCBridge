@@ -172,6 +172,9 @@ add_test(NAME import-sysroot
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/import-sysroot-test.sh)
 add_test(NAME install-software
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/install-software-test.sh)
+add_test(NAME guest-ifconf
+  COMMAND sh ${CMAKE_SOURCE_DIR}/tests/ifconf.sh $<TARGET_FILE:cocaine> "${CMAKE_SOURCE_DIR}/sysroots/10.5")
+set_tests_properties(guest-ifconf PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 add_test(NAME guest-network
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/network.sh $<TARGET_FILE:cocaine>)
 set_tests_properties(guest-network PROPERTIES SKIP_RETURN_CODE 77)

@@ -21,6 +21,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 
@@ -934,6 +935,32 @@ SysRet Process::bsd_syscall(Thread& t, u32 num, SysArgs& a) {
         } else {
           mem_.w16(arg + 16, (u16)ifr.ifr_flags);
           r = SysRet::ok();
+        }
+      } else if (request == 0xC0086924) {  // SIOCGIFCONF
+        if (!mem_.range_ok(arg, 8, GuestMemory::kWrite)) {
+          r = SysRet::err(EFAULT);
+        } else {
+          const u32 capacity = mem_.r32(arg);
+          const u32 guest_buffer = mem_.r32(arg + 4);
+          if (capacity && (!guest_buffer || !mem_.range_ok(guest_buffer, capacity, GuestMemory::kWrite))) {
+            r = SysRet::err(EFAULT);
+          } else {
+            std::vector<char> bytes(capacity ? capacity : 1);
+            struct ifconf interfaces = {};
+            interfaces.ifc_len = (int)capacity;
+            interfaces.ifc_ifcu.ifcu_buf = bytes.data();
+            if (ioctl(fd, SIOCGIFCONF, &interfaces) != 0) {
+              r = SysRet::err(errno);
+            } else {
+              const u32 bytes_used = std::min<u32>((u32)interfaces.ifc_len, capacity);
+              if (bytes_used && !mem_.copy_out(guest_buffer, bytes.data(), bytes_used)) {
+                r = SysRet::err(EFAULT);
+              } else {
+                mem_.w32(arg, (u32)interfaces.ifc_len);
+                r = SysRet::ok();
+              }
+            }
+          }
         }
       } else {
         log_warn("unimplemented ioctl 0x%08x", request);
