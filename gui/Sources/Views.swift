@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: Hashable {
-  case bottle(String), engine, keys, output
+  case bottle(String), engine, output
 }
 
 struct RootView: View {
@@ -59,9 +59,6 @@ struct RootView: View {
           SidebarRow(title: "Engine", systemImage: "cpu",
                      state: model.isBuilt ? .good : .bad)
             .tag(SidebarItem.engine)
-          SidebarRow(title: "Intel Keys", systemImage: "key",
-                     state: model.keysInstalled ? .good : .warning)
-            .tag(SidebarItem.keys)
           SidebarRow(title: "Output", systemImage: "terminal",
                      state: model.running ? .warning : .unknown)
             .tag(SidebarItem.output)
@@ -88,8 +85,6 @@ struct RootView: View {
           BottleView(bottleID: id)
         case .engine:
           EngineView()
-        case .keys:
-          KeysView()
         case .output:
           OutputView()
         }
@@ -250,9 +245,7 @@ struct BottleHeader: View {
     let archs = model.targetArchitectures
     if archs.isEmpty || archs == .modern { return false }
     switch model.mode {
-    case .auto: return true
-    case .powerpc: return archs.contains(.powerpc)
-    case .intel: return archs.contains(.intel)
+    case .auto, .powerpc: return archs.contains(.powerpc)
     }
   }
 }
@@ -286,7 +279,7 @@ struct BottleFirstRun: View {
 
   private func chooseProgram() {
     if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
-                            message: "Choose a PowerPC or 32-bit Intel Mac app") {
+                            message: "Choose a PowerPC Mac app") {
       model.selectApplication(url)
     }
   }
@@ -347,7 +340,7 @@ struct ApplicationsCard: View {
 
   private func chooseProgram() {
     if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
-                            message: "Choose a PowerPC or 32-bit Intel Mac app") {
+                            message: "Choose a PowerPC Mac app") {
       model.selectApplication(url)
     }
   }
@@ -614,9 +607,7 @@ struct ActionButtonBar: View {
     let archs = model.targetArchitectures
     if archs.isEmpty || archs == .modern { return false }
     switch model.mode {
-    case .auto: return true
-    case .powerpc: return archs.contains(.powerpc)
-    case .intel: return archs.contains(.intel)
+    case .auto, .powerpc: return archs.contains(.powerpc)
     }
   }
 }
@@ -631,7 +622,6 @@ struct InspectorPane: View {
           .font(.headline)
         InspectorStatus(title: "Engine", detail: model.isBuilt ? "built" : "not built", good: model.isBuilt)
         InspectorStatus(title: "Leopard", detail: model.sysrootReady ? "imported" : "needed", good: model.sysrootReady)
-        InspectorStatus(title: "Intel keys", detail: model.keysInstalled ? "saved" : "optional for PowerPC", good: model.keysInstalled)
       }
 
       VStack(alignment: .leading, spacing: 8) {
@@ -858,7 +848,7 @@ struct RunDetails: View {
 
   private func chooseProgram() {
     if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
-                            message: "Choose an old PowerPC or 32-bit Intel Mac app") {
+                            message: "Choose an old PowerPC Mac app") {
       model.selectApplication(url)
     }
   }
@@ -866,22 +856,13 @@ struct RunDetails: View {
   private var modeNote: String? {
     let archs = model.targetArchitectures
     guard model.target != nil else { return nil }
-    if archs.isEmpty || archs == .modern { return "That does not look like a PowerPC or 32-bit Intel program." }
+    if archs.isEmpty || archs == .modern { return "That does not look like a PowerPC program." }
     if archs.contains(.classicPEF) {
-      if model.mode == .intel { return "This program has no 32-bit Intel code." }
       return "PowerPC PEF/CFM support is experimental."
     }
     switch model.mode {
-    case .auto:
-      if !archs.contains(.powerpc) && archs.contains(.intel) && !model.keysInstalled {
-        return "Intel-only windowed apps need the two SMC keys."
-      }
-      return nil
-    case .powerpc:
+    case .auto, .powerpc:
       return archs.contains(.powerpc) ? nil : "This program has no PowerPC code."
-    case .intel:
-      if !archs.contains(.intel) { return "This program has no 32-bit Intel code." }
-      return model.keysInstalled ? nil : "Intel windowed apps need the two SMC keys."
     }
   }
 }
@@ -893,7 +874,7 @@ struct ApplicationView: View {
     HStack(spacing: 0) {
       VStack(spacing: 0) {
         ApplicationHeader(title: headerTitle,
-                          subtitle: "Leopard-era PowerPC and 32-bit Intel programs",
+                          subtitle: "Leopard-era PowerPC programs",
                           icon: icon)
         Divider()
         if model.target != nil {
@@ -950,7 +931,7 @@ struct ApplicationEmptyState: View {
 
   private func chooseProgram() {
     if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
-                            message: "Choose an old PowerPC or 32-bit Intel Mac app") {
+                            message: "Choose an old PowerPC Mac app") {
       model.selectApplication(url)
     }
   }
@@ -1024,7 +1005,7 @@ struct EngineView: View {
       VStack(alignment: .leading, spacing: 16) {
         Text("Compatibility Engine")
             .font(.system(size: 28, weight: .semibold))
-          Text("The engine translates PowerPC and 32-bit Intel instructions to ARM64 and answers Leopard userland kernel calls in ordinary macOS processes.")
+          Text("The engine translates PowerPC instructions to ARM64 and answers Leopard userland kernel calls in ordinary macOS processes.")
             .foregroundStyle(.secondary)
 
           SectionHeader(title: "Status")
@@ -1103,84 +1084,6 @@ struct EngineView: View {
 }
 
 // MARK: - Keys
-
-struct KeysView: View {
-  @EnvironmentObject var model: AppModel
-  @State private var first = ""
-  @State private var second = ""
-  @State private var message: String?
-  @State private var failed = false
-
-  var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        Text("Intel Keys")
-            .font(.system(size: 28, weight: .semibold))
-          Text("PowerPC programs do not need these keys. They are only for Leopard's encrypted Intel system programs.")
-            .foregroundStyle(.secondary)
-
-          SectionHeader(title: "Status")
-          StatusRow(title: "Keys", detail: model.keysInstalled ? "saved" : "not set", state: model.keysInstalled ? .good : .warn)
-
-          SectionHeader(title: "Enter Keys")
-          SecureField("OSK0 (32 characters)", text: $first)
-            .textFieldStyle(.roundedBorder)
-            .onChange(of: first) { _, value in
-              if value.count == 64 && second.isEmpty {
-                second = String(value.suffix(32))
-                first = String(value.prefix(32))
-              }
-            }
-          SecureField("OSK1 (32 characters)", text: $second)
-            .textFieldStyle(.roundedBorder)
-          HStack {
-            Text("\(first.count)/32 and \(second.count)/32")
-              .font(.caption)
-              .monospacedDigit()
-              .foregroundStyle(.secondary)
-            Spacer()
-            if model.keysInstalled {
-              Button("Remove Keys", role: .destructive) {
-                do {
-                  try model.removeKeys()
-                  show("The keys file is in the Trash.", failed: false)
-                } catch {
-                  show(error.localizedDescription, failed: true)
-                }
-              }
-            }
-            Button("Save Keys") {
-              do {
-                try model.saveKeys(first, second)
-                first = ""
-                second = ""
-                show("Saved.", failed: false)
-              } catch {
-                show(error.localizedDescription, failed: true)
-              }
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(first.isEmpty || second.isEmpty)
-          }
-          if let message {
-            Text(message)
-              .font(.callout)
-              .foregroundStyle(failed ? .red : .green)
-          }
-        }
-        .padding(28)
-        .frame(maxWidth: 760, alignment: .leading)
-    }
-    .onAppear { model.refresh() }
-  }
-
-  private func show(_ text: String, failed: Bool) {
-    message = text
-    self.failed = failed
-  }
-}
-
-// MARK: - Output
 
 struct OutputView: View {
   @EnvironmentObject var model: AppModel

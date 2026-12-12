@@ -1,21 +1,21 @@
 # PowerPCBridge
 
-PowerPCBridge runs Leopard-era Mac software on modern Apple silicon Macs. It translates PowerPC and 32-bit Intel instructions to ARM64, runs Apple's Mac OS X 10.5 userland inside ordinary macOS processes, and implements the legacy kernel interfaces used by that software.
+PowerPCBridge runs Leopard-era Mac software on modern Apple silicon Macs. It translates PowerPC instructions to ARM64, runs Apple's Mac OS X 10.5 userland inside ordinary macOS processes, and implements the legacy kernel interfaces used by that software.
 
 Guest applications open as individual macOS windows, and their menus appear in the macOS menu bar. A desktop viewer remains available for diagnostics.
 
 ## Using PowerPCBridge
 
-PowerPCBridge.app organizes Leopard software in bottles. A bottle has its own Leopard system root, applications, architecture setting and Bonjour setting.
+PowerPCBridge.app organizes Leopard software in bottles. A bottle has its own Leopard system root, applications and Bonjour setting.
 
 The launcher can:
 
 - import a Leopard system root from your own Mac OS X 10.5 install DVD image;
 - install applications, simple installer packages and application disk images into a bottle;
 - create clickable application shortcuts under `/Applications/PowerPCBridge`;
-- inspect PowerPC, 32-bit Intel, universal and PEF/CFM binaries;
+- inspect PowerPC, universal and PEF/CFM binaries;
 - report linked libraries missing from the Leopard system root;
-- run programs as PowerPC, 32-bit Intel or automatic;
+- run programs as PowerPC;
 - bridge Leopard Bonjour clients to the Mac's current mDNSResponder;
 - stop one run or end every engine process.
 

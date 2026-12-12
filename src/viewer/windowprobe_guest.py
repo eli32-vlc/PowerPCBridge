@@ -315,21 +315,17 @@ last_windows = None
 last_menus = None
 menu_refs = {}
 next_menu_scan = 0
-application_window_seen = False
 while True:
     drain_commands(menu_refs)
     now = time.time()
     state = collect_windows()
     if state is not None:
-        for window in state.get("windows", []):
-            if window.get("pid") == root_pid:
-                application_window_seen = True
         payload = base64.b64encode(plistlib.writePlistToString(state))
         if payload != last_windows:
             sys.stdout.write("W" + payload + "\n")
             sys.stdout.flush()
             last_windows = payload
-    if application_window_seen and now >= next_menu_scan:
+    if now >= next_menu_scan:
         old_refs = menu_refs
         menu_refs = {}
         menus = collect_menus(root_pid, menu_refs)

@@ -102,9 +102,9 @@ std::string guest_application_command(pid_t root) {
 }
 
 size_t guest_application_marker(const std::string& line) {
-  size_t marker = line.find(".app/Contents/MacOS/");
+  size_t marker = line.rfind(".app/Contents/MacOS/");
   if (marker != std::string::npos) return marker;
-  marker = line.find(".app");
+  marker = line.rfind(".app");
   if (marker == std::string::npos) return marker;
   const size_t after = marker + 4;
   if (after < line.size() && line[after] != ' ' && line[after] != '\n' && line[after] != '/')
@@ -198,9 +198,13 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   BOOL hasImage, force;
   double scrollX, scrollY;
   double moveX, moveY;
+  BOOL titleDrag;
+  NSPoint downScreen;
+  double downGuestX, downGuestY;
 }
 - (BOOL)show;
 - (void)send:(uint32_t)kind event:(NSEvent*)event;
+- (void)send:(uint32_t)kind event:(NSEvent*)event x:(double)x y:(double)y;
 @end
 
 @implementation CocaineSeamlessView
@@ -272,6 +276,12 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
 - (void)send:(uint32_t)kind event:(NSEvent*)event {
   const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
   if (self.bounds.size.width <= 0 || self.bounds.size.height <= 0) return;
+  const double x = guestX + std::clamp(p.x, 0.0, self.bounds.size.width - 1);
+  const double y = guestY + std::clamp(self.bounds.size.height - p.y, 0.0, self.bounds.size.height - 1);
+  [self send:kind event:event x:x y:y];
+}
+
+- (void)send:(uint32_t)kind event:(NSEvent*)event x:(double)x y:(double)y {
   int32_t key = 0, extra = 0, more = 0;
   if (kind >= 10 && kind <= 12) {
     key = event.keyCode;
@@ -301,8 +311,6 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
     scrollY -= key;
     scrollX -= more;
   }
-  const double x = guestX + std::clamp(p.x, 0.0, self.bounds.size.width - 1);
-  const double y = guestY + std::clamp(self.bounds.size.height - p.y, 0.0, self.bounds.size.height - 1);
   const int32_t record[6] = {(int32_t)kind, (int32_t)x, (int32_t)y, key, extra, more};
   send_viewer_input(record);
 }
@@ -310,12 +318,41 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
 - (void)keyDown:(NSEvent*)event { [self send:10 event:event]; }
 - (void)keyUp:(NSEvent*)event { [self send:11 event:event]; }
 - (void)flagsChanged:(NSEvent*)event { [self send:12 event:event]; }
-- (void)mouseDown:(NSEvent*)event { [self send:1 event:event]; }
-- (void)mouseUp:(NSEvent*)event { [self send:2 event:event]; }
+- (void)mouseDown:(NSEvent*)event {
+  const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+  downScreen = NSEvent.mouseLocation;
+  downGuestX = guestX + p.x;
+  downGuestY = guestY + self.bounds.size.height - p.y;
+  // Leopard's standard draggable title area is the top strip of the guest
+  // window. Its drag needs absolute pointer movement because the pointer can
+  // leave the host mirror before the guest's new window position arrives.
+  titleDrag = downGuestY >= guestY && downGuestY < guestY + 24;
+  [self send:1 event:event];
+}
+- (void)mouseUp:(NSEvent*)event {
+  if (titleDrag) {
+    const NSPoint screen = NSEvent.mouseLocation;
+    const double dx = screen.x - downScreen.x;
+    const double dy = screen.y - downScreen.y;
+    [self send:2 event:event x:downGuestX + dx y:downGuestY - dy];
+  } else {
+    [self send:2 event:event];
+  }
+  titleDrag = NO;
+}
 - (void)rightMouseDown:(NSEvent*)event { [self send:3 event:event]; }
 - (void)rightMouseUp:(NSEvent*)event { [self send:4 event:event]; }
 - (void)mouseMoved:(NSEvent*)event { [self send:5 event:event]; }
-- (void)mouseDragged:(NSEvent*)event { [self send:6 event:event]; }
+- (void)mouseDragged:(NSEvent*)event {
+  if (!titleDrag) {
+    [self send:6 event:event];
+    return;
+  }
+  const NSPoint screen = NSEvent.mouseLocation;
+  const double dx = screen.x - downScreen.x;
+  const double dy = screen.y - downScreen.y;
+  [self send:6 event:event x:downGuestX + dx y:downGuestY - dy];
+}
 - (void)rightMouseDragged:(NSEvent*)event { [self send:7 event:event]; }
 - (void)scrollWheel:(NSEvent*)event { [self send:22 event:event]; }
 @end
@@ -363,7 +400,17 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   const NSInteger level = integer(info[@"level"], 0);
   // loginwindow's wallpaper and window-server desktop coverings live just
   // above or below the desktop key's very negative level.
-  return level < -1000000000;
+  if (level < -1000000000) return YES;
+  // Menu-server strips belong to the window server rather than the guest
+  // application. Match their geometry too, so a localized or renamed strip
+  // cannot appear as a second menu bar on the host desktop.
+  const CGFloat width = header ? (CGFloat)header->width : 0;
+  const CGFloat x = number(info[@"x"], 0);
+  const CGFloat y = number(info[@"y"], 0);
+  const CGFloat w = number(info[@"w"], 0);
+  const CGFloat h = number(info[@"h"], 0);
+  const BOOL systemOwned = integer(info[@"owner"], 0) == 0 || integer(info[@"pid"], 0) == 0;
+  return systemOwned && width > 0 && x <= 1 && y <= 32 && h <= 32 && w >= width * 0.75;
 }
 
 - (NSRect)hostFrame:(NSDictionary*)info {
