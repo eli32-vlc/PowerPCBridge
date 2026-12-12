@@ -178,9 +178,22 @@ final class AppModel: ObservableObject {
   let installLog = LogBuffer()
   let runLog = LogBuffer()
 
-  // Programs inside the selected bottle.
+  // Programs inside the selected bottle: applications chosen by the user,
+  // then the compatible application bundles already installed in its system.
   var recentApplications: [URL] {
     selectedBottle.applicationPaths.map { URL(fileURLWithPath: $0) }
+  }
+  @Published private(set) var discoveredApplications: [URL] = []
+  var applications: [URL] {
+    let chosen = recentApplications
+    let chosenPaths = Set(chosen.map(\.path))
+    return chosen + discoveredApplications.filter { !chosenPaths.contains($0.path) }
+  }
+  func isRemembered(_ url: URL) -> Bool {
+    selectedBottle.applicationPaths.contains(url.path)
+  }
+  func isInstalledApplication(_ url: URL) -> Bool {
+    url.deletingLastPathComponent().path == sysrootPath + "/Applications"
   }
   var target: URL? {
     get { selectedBottle.targetPath.map { URL(fileURLWithPath: $0) } }
@@ -296,6 +309,17 @@ final class AppModel: ObservableObject {
 
   // MARK: Looking
 
+  /// Leopard applications already installed at the top of the bottle's
+  /// Applications folder, in the order a person expects in a launcher.
+  private func discoverApplications() -> [URL] {
+    guard sysrootReady else { return [] }
+    let folder = URL(fileURLWithPath: sysrootPath + "/Applications")
+    let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    return urls.filter {
+      $0.pathExtension == "app" && !Architectures.of($0).intersection([.powerpc, .intel]).isEmpty
+    }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+  }
+
   /// Looks at what's on disk again: quick, no network.
   func refresh() {
     let fm = FileManager.default
@@ -323,6 +347,7 @@ final class AppModel: ObservableObject {
     builtCommit = (try? String(contentsOfFile: builtCommitFile, encoding: .utf8))?
       .trimmingCharacters(in: .whitespacesAndNewlines)
     sysrootReady = fm.fileExists(atPath: sysrootPath + "/usr/lib/dyld")
+    discoveredApplications = discoverApplications()
     let size = (try? fm.attributesOfItem(atPath: keysFile)[.size] as? Int) ?? 0
     keysInstalled = size >= 64
     assessTarget()

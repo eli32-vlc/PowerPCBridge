@@ -176,7 +176,7 @@ struct BottleView: View {
     VStack(spacing: 0) {
       BottleHeader()
       Divider()
-      if !model.sysrootReady && model.recentApplications.isEmpty {
+      if !model.sysrootReady && model.applications.isEmpty {
         BottleFirstRun()
       } else {
         ScrollView {
@@ -305,7 +305,7 @@ struct ApplicationsCard: View {
 
   var body: some View {
     BottleCard(title: "Applications") {
-      if model.recentApplications.isEmpty {
+      if model.applications.isEmpty {
         VStack(spacing: 10) {
           Image(systemName: "square.dashed")
             .font(.system(size: 28))
@@ -317,17 +317,23 @@ struct ApplicationsCard: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 18)
       } else {
-        VStack(spacing: 2) {
-          ForEach(model.recentApplications, id: \.path) { application in
-            ApplicationRow(application: application,
-                           selected: model.target?.path == application.path)
-              .contentShape(Rectangle())
-              .onTapGesture { model.selectApplication(application, remember: false) }
-              .contextMenu {
-                Button("Remove from Bottle") { model.removeApplication(application) }
-              }
+        ScrollView {
+          VStack(spacing: 2) {
+            ForEach(model.applications, id: \.path) { application in
+              ApplicationRow(application: application,
+                             selected: model.target?.path == application.path,
+                             showsPath: !model.isInstalledApplication(application))
+                .contentShape(Rectangle())
+                .onTapGesture { model.selectApplication(application, remember: false) }
+                .contextMenu {
+                  if model.isRemembered(application) {
+                    Button("Remove from Bottle") { model.removeApplication(application) }
+                  }
+                }
+            }
           }
         }
+        .frame(maxHeight: 318)
       }
       Button("Add Application…") { chooseProgram() }
     }
@@ -344,6 +350,7 @@ struct ApplicationsCard: View {
 struct ApplicationRow: View {
   let application: URL
   let selected: Bool
+  var showsPath = true
 
   var body: some View {
     HStack(spacing: 10) {
@@ -354,11 +361,13 @@ struct ApplicationRow: View {
         Text(application.deletingPathExtension().lastPathComponent)
           .font(.callout.weight(.medium))
           .lineLimit(1)
-        Text(application.deletingLastPathComponent().path)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.middle)
+        if showsPath {
+          Text(application.deletingLastPathComponent().path)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
       }
       Spacer()
     }
