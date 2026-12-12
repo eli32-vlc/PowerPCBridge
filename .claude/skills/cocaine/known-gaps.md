@@ -180,10 +180,10 @@ Moved from the README on 2026-11-18. What doesn't work yet, or works only partly
 - The importer skips files that are hard links to other files (manual pages
   and a few tools such as `/bin/ln`), because this folder doesn't allow
   creating hard links.
-- Application launching through Launch Services remains incomplete. The
-  session server answers launchd's MIG spawn request and starts the requested
-  guest program, but `coreservicesd` can still stall before it makes that
-  request. loginwindow's `LSOpenApplication` calls fail, so there is no Dock,
+- Application launching through Launch Services is partly working. The
+  session server answers launchd's MIG spawn request with job observer
+  waits and uncorking, and `/usr/bin/open` can start a guest application
+  that reaches its event loop. loginwindow still does not produce Dock,
   Finder or SystemUIServer. The desktop picture the Dock would draw is drawn
   by cocaine instead.
 - Launch Services can't save the user's copy of its database: its `lssave`

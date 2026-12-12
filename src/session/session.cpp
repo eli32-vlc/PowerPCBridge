@@ -59,6 +59,9 @@ enum : s32 {
   kParent = 406,
   kPostForkPing = 407,
   kSpawn = 413,
+  kWait = 414,
+  kUncorkFork = 415,
+  kSwapInteger = 416,
 };
 constexpr u32 kUnknownService = 1102, kServiceActive = 1103;
 constexpr u32 kMigBadId = (u32)-303;
@@ -186,7 +189,9 @@ class Server {
   void reply_code(mach_port_t to, s32 id, bool be, u32 code);
   void reply_port(mach_port_t to, s32 id, bool be, mach_port_t port, mach_msg_type_name_t how);
   void reply_spawn(mach_port_t to, s32 id, bool be, const u8* ndr, pid_t pid, mach_port_t observer);
-  pid_t launch_spawned_job(const u8* data, size_t size, bool powerpc);
+  void reply_wait(mach_port_t to, bool be, int status);
+  void finish_spawned_job(mach_port_t observer, int status);
+  pid_t launch_spawned_job(const u8* data, size_t size, bool powerpc, int* sync_write);
   void send(mach_port_t to, s32 id, bool be, const std::vector<u8>& guest, mach_port_t port,
             mach_msg_type_name_t how);
 
@@ -210,6 +215,19 @@ class Server {
   // For memory shared by port: how far into its first host page each
   // entry's range starts (see tunnel.h).
   std::map<mach_port_t, u32> entry_offsets_;
+  // A program started through launchd's spawn request. Its observer port
+  // answers waits and stays valid after the child exits, as launchd's job
+  // port does, until its client lets go of it.
+  struct Spawned {
+    pid_t pid = 0;
+    bool running = true;
+    int status = 0;
+    mach_port_t wait_reply = MACH_PORT_NULL;
+    bool wait_be = false;
+    int sync_write = -1;
+  };
+  std::map<mach_port_t, Spawned> spawned_;
+  std::map<pid_t, mach_port_t> spawned_by_pid_;
   std::map<pid_t, mach_port_t> tasks_;
   void register_task(pid_t pid, mach_port_t port);
   mach_port_t task_for_pid(pid_t pid);
@@ -733,7 +751,7 @@ const Value* field(const Value& dict, const char* key) {
 // layer does not keep launchd jobs for applications; it starts the requested
 // guest program directly in the same session and returns a port that stands
 // for the job.
-pid_t Server::launch_spawned_job(const u8* data, size_t size, bool powerpc) {
+pid_t Server::launch_spawned_job(const u8* data, size_t size, bool powerpc, int* sync_write) {
   size_t at = 0;
   launchdata::Value root;
   if (!data || !launchdata::parse(data, size, at, root) || root.type != 1) return 0;
@@ -779,29 +797,57 @@ pid_t Server::launch_spawned_job(const u8* data, size_t size, bool powerpc) {
   for (std::string& s : cmd) argv.push_back(s.data());
   argv.push_back(nullptr);
 
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_addopen(&actions, 1, log_path_.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
-  posix_spawn_file_actions_adddup2(&actions, 1, 2);
+  std::string host_directory;
   if (const launchdata::Value* directory = launchdata::field(root, "WorkingDirectory")) {
-    if (!directory->text.empty() && directory->text[0] == '/') {
-      const std::string host_directory = sysroot_ + directory->text;
-      posix_spawn_file_actions_addchdir_np(&actions, host_directory.c_str());
-    }
+    if (!directory->text.empty() && directory->text[0] == '/') host_directory = sysroot_ + directory->text;
   }
-  posix_spawnattr_t attr;
-  posix_spawnattr_init(&attr);
-  posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP);
-  posix_spawnattr_setpgroup(&attr, 0);
-  pid_t pid = 0;
-  const int rc = posix_spawn(&pid, self_path_.c_str(), &actions, &attr, argv.data(), environ);
-  posix_spawnattr_destroy(&attr);
-  posix_spawn_file_actions_destroy(&actions);
-  if (rc != 0) {
-    log_warn("launchd spawn of %s failed: %s", executable.c_str(), strerror(rc));
+  const launchdata::Value* wait_for_debugger = launchdata::field(root, "WaitForDebugger");
+  const bool stopped = wait_for_debugger && wait_for_debugger->number;
+  int sync_pipe[2] = {-1, -1};
+  if (stopped && pipe(sync_pipe) != 0) return 0;
+
+  // fork and exec, rather than posix_spawn, so a job asking to start stopped
+  // really does wait before its exec: Launch Services uses that pause to finish
+  // registering the process before letting it run.
+  const int fd_limit = getdtablesize();
+  const pid_t pid = fork();
+  if (pid == 0) {
+    setpgid(0, 0);
+    const int input = open("/dev/null", O_RDONLY);
+    if (input >= 0) {
+      dup2(input, 0);
+      if (input > 2) close(input);
+    }
+    const int output = open(log_path_.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (output >= 0) {
+      dup2(output, 1);
+      dup2(1, 2);
+      if (output > 2) close(output);
+    }
+    if (!host_directory.empty()) chdir(host_directory.c_str());
+    for (int fd = 3; fd < fd_limit; fd++) {
+      if (fd != sync_pipe[0]) close(fd);
+    }
+    if (stopped) {
+      char byte;
+      ssize_t got;
+      do {
+        got = read(sync_pipe[0], &byte, 1);
+      } while (got < 0 && errno == EINTR);
+      close(sync_pipe[0]);
+    }
+    execv(self_path_.c_str(), argv.data());
+    _exit(127);
+  }
+  if (stopped) {
+    close(sync_pipe[0]);
+    if (pid < 0) close(sync_pipe[1]);
+  }
+  if (pid < 0) {
+    log_warn("launchd spawn of %s failed: %s", executable.c_str(), strerror(errno));
     return 0;
   }
+  if (sync_write) *sync_write = stopped ? sync_pipe[1] : -1;
   started_.push_back(pid);
   log_info("launchd spawned %s (process %d)", executable.c_str(), (int)pid);
   return pid;
@@ -875,6 +921,32 @@ void Server::reply_spawn(mach_port_t to, s32 id, bool be, const u8* ndr, pid_t p
   memcpy(&g[40], ndr, 8);
   wr(&g[48], (u32)pid, be);
   send(to, id, be, g, observer, MACH_MSG_TYPE_MAKE_SEND);
+}
+
+void Server::reply_wait(mach_port_t to, bool be, int status) {
+  std::vector<u8> g(40, 0);
+  wr(&g[4], 40, be);
+  wr(&g[20], (u32)(kWait + 100), be);
+  g[28] = be ? 0 : 1;
+  wr(&g[32], 0, be);
+  wr(&g[36], (u32)status, be);
+  send(to, kWait + 100, be, g, MACH_PORT_NULL, MACH_MSG_TYPE_COPY_SEND);
+}
+
+void Server::finish_spawned_job(mach_port_t observer, int status) {
+  const auto it = spawned_.find(observer);
+  if (it == spawned_.end()) return;
+  Spawned& job = it->second;
+  job.running = false;
+  job.status = status;
+  if (MACH_PORT_VALID(job.wait_reply)) {
+    reply_wait(job.wait_reply, job.wait_be, status);
+    job.wait_reply = MACH_PORT_NULL;
+  }
+  if (job.sync_write >= 0) {
+    close(job.sync_write);
+    job.sync_write = -1;
+  }
 }
 
 // Answers the lookups that were waiting for `name`: with the port, or, if
@@ -1120,6 +1192,31 @@ void Server::handle(mach_msg_header_t* h) {
     }
   };
 
+  if (id == kWait || id == kUncorkFork) {
+    const auto observed = spawned_.find(h->msgh_local_port);
+    if (observed == spawned_.end()) {
+      reply_code(reply, id + 100, be, id == kUncorkFork ? KERN_SUCCESS : EINVAL);
+      return;
+    }
+    Spawned& job = observed->second;
+    if (id == kUncorkFork) {
+      if (job.sync_write >= 0) {
+        const char byte = 1;
+        if (write(job.sync_write, &byte, 1) < 0) log_debug("could not release process %d", (int)job.pid);
+        close(job.sync_write);
+        job.sync_write = -1;
+      }
+      reply_code(reply, id + 100, be, KERN_SUCCESS);
+    } else if (!job.running) {
+      reply_wait(reply, be, job.status);
+    } else {
+      if (MACH_PORT_VALID(job.wait_reply)) mach_port_deallocate(self, job.wait_reply);
+      job.wait_reply = reply;
+      job.wait_be = be;
+    }
+    return;
+  }
+
   if (getenv("COCAINE_SESSION_TRACE")) {  // for working on cocaine
     std::fprintf(stderr, "session: at %llu ms request %d \"%s\" from %s (process %d, group %d)\n",
                  (unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000 % 1000000), id,
@@ -1295,7 +1392,8 @@ void Server::handle(mach_msg_header_t* h) {
         reply_code(reply, id + 100, be, EINVAL);
         break;
       }
-      const pid_t pid = launch_spawned_job((const u8*)ool[0].first, ool[0].second, big_endian_);
+      int sync_write = -1;
+      const pid_t pid = launch_spawned_job((const u8*)ool[0].first, ool[0].second, big_endian_, &sync_write);
       mach_vm_deallocate(self, (mach_vm_address_t)(uintptr_t)ool[0].first, (mach_vm_size_t)ool[0].second);
       ool.clear();
       if (pid <= 0) {
@@ -1308,6 +1406,12 @@ void Server::handle(mach_msg_header_t* h) {
         reply_code(reply, id + 100, be, kUnknownService);
         break;
       }
+      mach_port_insert_member(self, observer, main_set_);
+      Spawned spawned;
+      spawned.pid = pid;
+      spawned.sync_write = sync_write;
+      spawned_[observer] = spawned;
+      spawned_by_pid_[pid] = observer;
       reply_spawn(reply, id + 100, be, g + ndr_at, pid, observer);
       break;
     }
@@ -1323,6 +1427,54 @@ void Server::handle(mach_msg_header_t* h) {
       drop_ports();
       reply_code(reply, id + 100, be, KERN_SUCCESS);
       break;
+    case kUncorkFork:  // children are never held before exec, so there is nothing to release
+      drop_ports();
+      reply_code(reply, id + 100, be, KERN_SUCCESS);
+      break;
+    case kSwapInteger: {
+      if (meta->size < 48) {
+        reply_code(reply, id + 100, be, EINVAL);
+        break;
+      }
+      auto guest32 = [&](u32 off) -> u32 {
+        u32 v;
+        memcpy(&v, g + off, 4);
+        return be ? __builtin_bswap32(v) : v;
+      };
+      const u32 inkey = guest32(32), outkey = guest32(36);
+      u64 outval = 0;
+      bool known = true;
+      switch (outkey) {
+        case 0: break;
+        case 1: break;                       // last exit status: none on the bootstrap job
+        case 3: outval = getuid(); break;    // the manager's user
+        case 4: outval = (u64)getpid(); break;
+        case 5: outval = 1; break;           // every guest here is launchd-managed
+        default: known = false; break;
+      }
+      if (inkey && inkey != outkey) {
+        reply_code(reply, id + 100, be, EINVAL);
+        break;
+      }
+      if (!known) {
+        reply_code(reply, id + 100, be, EINVAL);
+        break;
+      }
+      std::vector<u8> answer(44, 0);
+      wr(&answer[4], 44, be);
+      wr(&answer[20], (u32)(id + 100), be);
+      answer[28] = be ? 0 : 1;
+      wr(&answer[32], 0, be);
+      if (be) {
+        wr(&answer[36], (u32)(outval >> 32), be);
+        wr(&answer[40], (u32)outval, be);
+      } else {
+        wr(&answer[36], (u32)outval, be);
+        wr(&answer[40], (u32)(outval >> 32), be);
+      }
+      send(reply, id + 100, be, answer, MACH_PORT_NULL, MACH_MSG_TYPE_COPY_SEND);
+      break;
+    }
     default:
       drop_ports();
       log_debug("launchd message %d is not handled", id);
@@ -1517,6 +1669,12 @@ void Server::reap() {
   int status;
   pid_t pid;
   while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+    const auto spawned = spawned_by_pid_.find(pid);
+    if (spawned != spawned_by_pid_.end()) {
+      finish_spawned_job(spawned->second, status);
+      spawned_by_pid_.erase(spawned);
+      continue;
+    }
     for (Job& job : jobs_) {
       if (job.pid != pid) continue;
       job.pid = 0;

@@ -170,7 +170,9 @@ Moved from the README on 2026-11-18. The design of each piece, with the reasons;
   is started with. Its MIG spawn request unpacks the job dictionary carried
   out of line, starts the program in the same session with its arguments,
   environment and architecture preference, and answers with the child pid
-  and an observer port. Pasteboard lookups wait until `pboard` checks in, because
+  and an observer port. A job marked `WaitForDebugger` is held before exec
+  until the observer port's uncork request; the same port answers job waits
+  with the child's exit status, after the exit if necessary. Pasteboard lookups wait until `pboard` checks in, because
   its clients need the shared memory it creates during startup. The guest
   viewer bridges plain text, RTF, HTML, TIFF/PNG/JPEG images and file URLs between the guest pasteboard and the macOS general
   pasteboard (`src/viewer/clipboard.mm` and `clipboard_guest.py`); the
