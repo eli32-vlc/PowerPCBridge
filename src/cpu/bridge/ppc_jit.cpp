@@ -40,6 +40,7 @@ constexpr int T0 = 11;
 constexpr int T1 = 12;
 constexpr int T2 = 13;
 constexpr int T3 = 14;
+constexpr int T4 = 15;
 
 #define OFF(field) ((u32)__builtin_offsetof(PPCState, field))
 constexpr u32 gpr_at(u32 n) { return OFF(gpr) + 4 * n; }
@@ -205,6 +206,10 @@ bool supported(const Insn& insn) {
     case Op::stwbrx:
     case Op::lmw:
     case Op::stmw:
+    case Op::b:
+    case Op::bc:
+    case Op::bclr:
+    case Op::bcctr:
     case Op::mfspr:
     case Op::mtspr:
       return true;
@@ -217,6 +222,102 @@ bool supported(const Insn& insn) {
       return !insn.record;
     default:
       return false;
+  }
+}
+
+void bool_constant(Emitter& m, int reg, bool value) {
+  m.imm32(reg, value ? 1 : 0);
+}
+
+void ctr_condition(Emitter& m, u32 bo, int out) {
+  if (bo & 4) {
+    bool_constant(m, out, true);
+    return;
+  }
+  m.e(ldrw_at(T1, ST, OFF(ctr)));
+  m.e(subw_i(T1, T1, 1));
+  m.e(strw_at(T1, ST, OFF(ctr)));
+  m.e(cmpw_i(T1, 0));
+  m.e(csetw(out, (bo & 2) ? EQ : NE));
+}
+
+void cr_condition(Emitter& m, u32 bo, u32 bi, int out) {
+  if (bo & 16) {
+    bool_constant(m, out, true);
+    return;
+  }
+  m.e(ldrw_at(T2, ST, OFF(cr)));
+  m.e(ubfxw(T2, T2, 31 - bi, 1));
+  m.e(cmpw_i(T2, (bo >> 3) & 1));
+  m.e(csetw(out, EQ));
+}
+
+void branch_condition(Emitter& m, u32 bo, u32 bi, bool count_register, int out) {
+  ctr_condition(m, count_register ? bo : (bo | 4), T1);
+  cr_condition(m, bo, bi, T2);
+  m.e(andw(out, T1, T2));
+}
+
+void select_branch_result(Emitter& m, int condition, int target_register, u32 fallthrough) {
+  m.imm32(T2, fallthrough);
+  m.e(cmpw_i(condition, 0));
+  m.e(cselw(0, target_register, T2, NE));
+}
+
+u32 branch_immediate(u32 word, bool absolute, u32 pc, bool long_form) {
+  const s32 displacement = long_form
+      ? (s32)((word & 0x03FFFFFCu) << 6) >> 6
+      : (s32)(s16)(word & 0xFFFCu);
+  return absolute ? (u32)displacement : pc + (u32)displacement;
+}
+
+// Emit a branch as the final instruction of a block. x0 receives the next
+// guest pc, the same contract as a straight-line block epilogue.
+void emit_branch(Emitter& m, const Insn& insn, u32 pc) {
+  const u32 bo = insn.rt;
+  const u32 bi = insn.ra;
+  const u32 fallthrough = pc + 4;
+  switch (insn.op) {
+    case Op::b: {
+      if (insn.link) {
+        m.imm32(T0, fallthrough);
+        m.e(strw_at(T0, ST, OFF(lr)));
+      }
+      m.imm32(0, branch_immediate(insn.word, insn.absolute, pc, true));
+      return;
+    }
+    case Op::bc: {
+      branch_condition(m, bo, bi, true, T0);
+      if (insn.link) {
+        m.imm32(T3, fallthrough);
+        m.e(strw_at(T3, ST, OFF(lr)));
+      }
+      m.imm32(T3, branch_immediate(insn.word, insn.absolute, pc, false));
+      select_branch_result(m, T0, T3, fallthrough);
+      return;
+    }
+    case Op::bclr: {
+      branch_condition(m, bo, bi, true, T0);
+      m.e(ldrw_at(T3, ST, OFF(lr)));
+      if (insn.link) {
+        m.imm32(T4, fallthrough);
+        m.e(strw_at(T4, ST, OFF(lr)));
+      }
+      select_branch_result(m, T0, T3, fallthrough);
+      return;
+    }
+    case Op::bcctr: {
+      branch_condition(m, bo, bi, false, T0);
+      m.e(ldrw_at(T3, ST, OFF(ctr)));
+      if (insn.link) {
+        m.imm32(T4, fallthrough);
+        m.e(strw_at(T4, ST, OFF(lr)));
+      }
+      select_branch_result(m, T0, T3, fallthrough);
+      return;
+    }
+    default:
+      return;
   }
 }
 
@@ -473,7 +574,7 @@ using Entry = u32 (*)(PPCState*);
 // magic u32, version u32, pc u32, instruction count u32, code bytes u32,
 // hash u64.
 constexpr u32 kCacheMagic = 0x50424331u;  // PBC1
-constexpr u32 kCacheVersion = 1;
+constexpr u32 kCacheVersion = 2;
 constexpr u32 kCacheHeader = 28;
 
 u64 instruction_hash(const u8* mem, u32 pc, u32 count) {
@@ -586,17 +687,24 @@ u32 translate(PPCState& s, u32 pc, u32& count) {
   m.e(ldrx_at(MEM, ST, OFF(mem)));
 
   u32 n = 0;
+  bool ends_with_branch = false;
   while (n < kMaxBlockInsns) {
     const u32 word = load_guest32(s.mem, pc);
     const Insn insn = decode(word);
     if (!supported(insn)) break;
+    if (insn.op == Op::b || insn.op == Op::bc || insn.op == Op::bclr || insn.op == Op::bcctr) {
+      emit_branch(m, insn, pc);
+      n++;
+      ends_with_branch = true;
+      break;
+    }
     if (!emit_one(m, insn)) break;
     n++;
     pc += 4;
   }
   if (n == 0) return 0;
 
-  m.imm32(0, pc);
+  if (!ends_with_branch) m.imm32(0, pc);
   m.e(ret());
 
   const u32 bytes = (u32)((u8*)m.p - (g_region.base + at));
