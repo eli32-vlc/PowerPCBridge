@@ -34,38 +34,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: Hashable {
-  case application, recent(String), environment, engine, keys, output
+  case bottle(String), engine, keys, output
 }
 
 struct RootView: View {
   @EnvironmentObject var model: AppModel
-  @State private var selection: SidebarItem? = .application
+  @State private var selection: SidebarItem?
 
   var body: some View {
     NavigationSplitView {
       List(selection: $selection) {
-        Section("Applications") {
-          SidebarRow(title: "Run Application", systemImage: "app",
-                     state: model.target == nil ? .unknown : .good)
-            .tag(SidebarItem.application)
-          ForEach(model.recentApplications, id: \.path) { application in
-            SidebarRow(title: application.deletingPathExtension().lastPathComponent,
-                       systemImage: "clock.arrow.circlepath")
-              .tag(SidebarItem.recent(application.path))
+        Section("Bottles") {
+          ForEach(model.bottles) { bottle in
+            SidebarRow(title: bottle.name, systemImage: "cylinder.split.1x2",
+                       state: bottleState(bottle))
+              .tag(SidebarItem.bottle(bottle.id))
+              .contextMenu {
+                Button("Remove Bottle", role: .destructive) { model.removeBottle(bottle.id) }
+                  .disabled(model.bottles.count == 1)
+              }
           }
         }
-        Section("Leopard Environment") {
-          SidebarRow(title: "System", systemImage: "externaldrive",
-                     state: model.sysrootReady ? .good : .bad)
-            .tag(SidebarItem.environment)
+        Section("Advanced") {
           SidebarRow(title: "Engine", systemImage: "cpu",
                      state: model.isBuilt ? .good : .bad)
             .tag(SidebarItem.engine)
           SidebarRow(title: "Intel Keys", systemImage: "key",
                      state: model.keysInstalled ? .good : .warning)
             .tag(SidebarItem.keys)
-        }
-        Section("Activity") {
           SidebarRow(title: "Output", systemImage: "terminal",
                      state: model.running ? .warning : .unknown)
             .tag(SidebarItem.output)
@@ -74,27 +70,48 @@ struct RootView: View {
       .listStyle(.sidebar)
       .navigationTitle("PowerPCBridge")
       .frame(minWidth: 220)
+      .safeAreaInset(edge: .bottom) {
+        HStack {
+          Button { model.addBottle() } label: {
+            Label("New Bottle", systemImage: "plus")
+          }
+          .buttonStyle(.borderless)
+          Spacer()
+        }
+        .padding(10)
+        .background(.bar)
+      }
     } detail: {
       Group {
-        switch selection ?? .application {
-        case .application, .recent: ApplicationView()
-        case .environment: EnvironmentView()
-        case .engine: EngineView()
-        case .keys: KeysView()
-        case .output: OutputView()
+        switch selection ?? .bottle(model.selectedBottleID) {
+        case .bottle(let id):
+          BottleView(bottleID: id)
+        case .engine:
+          EngineView()
+        case .keys:
+          KeysView()
+        case .output:
+          OutputView()
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(Color(nsColor: .windowBackgroundColor))
     }
     .onAppear {
+      if selection == nil { selection = .bottle(model.selectedBottleID) }
       model.refresh()
     }
     .onChange(of: selection) { _, selected in
-      if case .recent(let path) = selected {
-        model.selectApplication(URL(fileURLWithPath: path), remember: false)
-      }
+      if case .bottle(let id) = selected { model.selectBottle(id) }
     }
+    .onChange(of: model.selectedBottleID) { _, id in
+      if case .bottle = selection { selection = .bottle(id) }
+    }
+  }
+
+  private func bottleState(_ bottle: Bottle) -> SidebarRow.State {
+    let root = bottle.sysrootChoice.isEmpty ? model.checkoutPath + "/sysroots/10.5" : bottle.sysrootChoice
+    return FileManager.default.fileExists(atPath: root + "/usr/lib/dyld") ? .good : .bad
   }
 }
 
@@ -126,6 +143,337 @@ struct SidebarRow: View {
     case .warning: return .orange
     case .bad: return .red
     case .unknown: return Color(nsColor: .tertiaryLabelColor)
+    }
+  }
+}
+
+
+// MARK: - Bottles
+
+struct BottleCard<Content: View>: View {
+  let title: String
+  @ViewBuilder var content: Content
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(title)
+        .font(.headline)
+      content
+    }
+    .padding(16)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Color(nsColor: .controlBackgroundColor))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor)))
+  }
+}
+
+struct BottleView: View {
+  @EnvironmentObject var model: AppModel
+  let bottleID: String
+
+  var body: some View {
+    VStack(spacing: 0) {
+      BottleHeader()
+      Divider()
+      if !model.sysrootReady && model.recentApplications.isEmpty {
+        BottleFirstRun()
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 18) {
+              ApplicationsCard()
+                .frame(width: 292)
+              VStack(spacing: 18) {
+                BottleSystemCard()
+                RunSettingsCard()
+                if model.target != nil { CompatibilityCard() }
+              }
+              .frame(maxWidth: .infinity)
+            }
+            if model.running || !model.runLog.lines.isEmpty {
+              OutputCard()
+            }
+          }
+          .padding(20)
+        }
+      }
+    }
+    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+      guard let provider = providers.first else { return false }
+      _ = provider.loadObject(ofClass: URL.self) { url, _ in
+        if let url { DispatchQueue.main.async { model.selectApplication(url) } }
+      }
+      return true
+    }
+  }
+}
+
+struct BottleHeader: View {
+  @EnvironmentObject var model: AppModel
+
+  var body: some View {
+    HStack(spacing: 14) {
+      Image(systemName: "cylinder.split.1x2")
+        .font(.system(size: 24, weight: .medium))
+        .foregroundStyle(.white)
+        .frame(width: 48, height: 48)
+        .background(Color.bridgeAccent)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+      VStack(alignment: .leading, spacing: 3) {
+        Text(model.selectedBottle.name)
+          .font(.system(size: 24, weight: .semibold))
+        Text(model.sysrootPath)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+      Spacer()
+      if model.running {
+        Button("Stop") { model.stop() }
+          .keyboardShortcut(.defaultAction)
+      } else {
+        Button("Run") { Task { await model.run() } }
+          .keyboardShortcut(.defaultAction)
+          .buttonStyle(.borderedProminent)
+          .disabled(!canRun)
+      }
+    }
+    .padding(.horizontal, 20)
+    .padding(.vertical, 14)
+    .background(Color(nsColor: .controlBackgroundColor))
+  }
+
+  private var canRun: Bool {
+    guard model.isReady, model.target != nil else { return false }
+    let archs = model.targetArchitectures
+    if archs.isEmpty || archs == .modern { return false }
+    switch model.mode {
+    case .auto: return true
+    case .powerpc: return archs.contains(.powerpc)
+    case .intel: return archs.contains(.intel)
+    }
+  }
+}
+
+struct BottleFirstRun: View {
+  @EnvironmentObject var model: AppModel
+
+  var body: some View {
+    VStack(spacing: 18) {
+      Spacer()
+      Image(systemName: "cylinder")
+        .font(.system(size: 52, weight: .light))
+        .foregroundStyle(.secondary)
+      Text("Set up \(model.selectedBottle.name)")
+        .font(.title2.weight(.semibold))
+      HStack(spacing: 10) {
+        Button("Import Leopard DVD…") { importLeopard() }
+          .buttonStyle(.borderedProminent)
+          .disabled(model.busy != nil)
+        Button("Add Application…") { chooseProgram() }
+      }
+      if model.busy != nil {
+        LogView(log: model.installLog)
+          .frame(maxWidth: 620, minHeight: 140)
+      }
+      Spacer()
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .padding(28)
+  }
+
+  private func chooseProgram() {
+    if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
+                            message: "Choose a PowerPC or 32-bit Intel Mac app") {
+      model.selectApplication(url)
+    }
+  }
+
+  private func importLeopard() {
+    let types = ["iso", "dmg", "cdr", "toast", "img"].compactMap { UTType(filenameExtension: $0) } + [.diskImage]
+    if let image = choosePath(directory: false, types: types,
+                              message: "Choose your Mac OS X 10.5 Leopard install DVD image") {
+      Task { await model.importSysroot(from: image) }
+    }
+  }
+}
+
+struct ApplicationsCard: View {
+  @EnvironmentObject var model: AppModel
+
+  var body: some View {
+    BottleCard(title: "Applications") {
+      if model.recentApplications.isEmpty {
+        VStack(spacing: 10) {
+          Image(systemName: "square.dashed")
+            .font(.system(size: 28))
+            .foregroundStyle(.secondary)
+          Text("Drop an app here")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+      } else {
+        VStack(spacing: 2) {
+          ForEach(model.recentApplications, id: \.path) { application in
+            ApplicationRow(application: application,
+                           selected: model.target?.path == application.path)
+              .contentShape(Rectangle())
+              .onTapGesture { model.selectApplication(application, remember: false) }
+              .contextMenu {
+                Button("Remove from Bottle") { model.removeApplication(application) }
+              }
+          }
+        }
+      }
+      Button("Add Application…") { chooseProgram() }
+    }
+  }
+
+  private func chooseProgram() {
+    if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
+                            message: "Choose a PowerPC or 32-bit Intel Mac app") {
+      model.selectApplication(url)
+    }
+  }
+}
+
+struct ApplicationRow: View {
+  let application: URL
+  let selected: Bool
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Image(nsImage: NSWorkspace.shared.icon(forFile: application.path))
+        .resizable()
+        .frame(width: 28, height: 28)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(application.deletingPathExtension().lastPathComponent)
+          .font(.callout.weight(.medium))
+          .lineLimit(1)
+        Text(application.deletingLastPathComponent().path)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+      Spacer()
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 7)
+    .background(selected ? Color.bridgeAccent.opacity(0.14) : Color.clear)
+    .clipShape(RoundedRectangle(cornerRadius: 7))
+  }
+}
+
+struct BottleSystemCard: View {
+  @EnvironmentObject var model: AppModel
+
+  var body: some View {
+    BottleCard(title: "System") {
+      HStack(spacing: 8) {
+        Circle()
+          .fill(model.sysrootReady ? Color.green : Color.orange)
+          .frame(width: 8, height: 8)
+        Text(model.sysrootReady ? "Mac OS X 10.5 imported" : "Leopard system files needed")
+          .font(.callout)
+        Spacer()
+      }
+      HStack(spacing: 8) {
+        Button(model.sysrootReady ? "Import Again…" : "Import DVD…") { importLeopard() }
+          .disabled(model.busy != nil)
+        Button("Choose Root…") {
+          if let url = choosePath(directory: true, message: "Choose a Leopard system root") {
+            model.sysrootChoice = url.path
+          }
+        }
+        if !model.sysrootChoice.isEmpty {
+          Button("Use Default") { model.sysrootChoice = "" }
+        }
+      }
+      .controlSize(.small)
+    }
+  }
+
+  private func importLeopard() {
+    let types = ["iso", "dmg", "cdr", "toast", "img"].compactMap { UTType(filenameExtension: $0) } + [.diskImage]
+    if let image = choosePath(directory: false, types: types,
+                              message: "Choose your Mac OS X 10.5 Leopard install DVD image") {
+      Task { await model.importSysroot(from: image) }
+    }
+  }
+}
+
+struct RunSettingsCard: View {
+  @EnvironmentObject var model: AppModel
+
+  var body: some View {
+    BottleCard(title: "Run Settings") {
+      VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Architecture")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Picker("Architecture", selection: $model.mode) {
+            ForEach(RunMode.allCases) { mode in Text(mode.title).tag(mode) }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .frame(maxWidth: 260)
+        }
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Networking")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Toggle("Host Bonjour", isOn: $model.hostBonjour)
+            .toggleStyle(.checkbox)
+        }
+      }
+      if let target = model.target {
+        HStack(spacing: 10) {
+          Image(nsImage: NSWorkspace.shared.icon(forFile: target.path))
+            .resizable()
+            .frame(width: 32, height: 32)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(target.deletingPathExtension().lastPathComponent)
+              .font(.callout.weight(.medium))
+            Text(model.targetArchitectures.description)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+        }
+      }
+    }
+  }
+}
+
+struct CompatibilityCard: View {
+  @EnvironmentObject var model: AppModel
+
+  var body: some View {
+    BottleCard(title: "Compatibility") {
+      if let assessment = model.assessment {
+        CompatibilityList(assessment: assessment)
+      } else {
+        Text("Select an application")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+struct OutputCard: View {
+  @EnvironmentObject var model: AppModel
+
+  var body: some View {
+    BottleCard(title: "Output") {
+      LogView(log: model.runLog)
+        .frame(minHeight: 150)
     }
   }
 }
@@ -649,10 +997,9 @@ struct EngineView: View {
   @EnvironmentObject var model: AppModel
 
   var body: some View {
-    HStack(spacing: 0) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          Text("Compatibility Engine")
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        Text("Compatibility Engine")
             .font(.system(size: 28, weight: .semibold))
           Text("The engine translates PowerPC and 32-bit Intel instructions to ARM64 and answers Leopard userland kernel calls in ordinary macOS processes.")
             .foregroundStyle(.secondary)
@@ -695,9 +1042,6 @@ struct EngineView: View {
             .frame(minHeight: 220)
         }
         .padding(28)
-      }
-      Divider()
-      InspectorPane()
     }
     .onAppear { model.refresh() }
   }
@@ -738,10 +1082,9 @@ struct KeysView: View {
   @State private var failed = false
 
   var body: some View {
-    HStack(spacing: 0) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          Text("Intel Keys")
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        Text("Intel Keys")
             .font(.system(size: 28, weight: .semibold))
           Text("PowerPC programs do not need these keys. They are only for Leopard's encrypted Intel system programs.")
             .foregroundStyle(.secondary)
@@ -797,9 +1140,6 @@ struct KeysView: View {
         }
         .padding(28)
         .frame(maxWidth: 760, alignment: .leading)
-      }
-      Divider()
-      InspectorPane()
     }
     .onAppear { model.refresh() }
   }

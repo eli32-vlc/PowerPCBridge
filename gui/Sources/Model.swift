@@ -83,6 +83,23 @@ struct Architectures: OptionSet {
   }
 }
 
+
+/// One isolated Leopard environment. Applications, launch settings and the
+/// system root belong to the bottle instead of leaking into other bottles.
+struct Bottle: Identifiable, Hashable, Codable {
+  var id: String
+  var name: String
+  var sysrootChoice: String = ""
+  var applicationPaths: [String] = []
+  var targetPath: String? = nil
+  var runMode: String = RunMode.auto.rawValue
+  var hostBonjour: Bool = true
+
+  static func leopard(id: String = UUID().uuidString) -> Bottle {
+    Bottle(id: id, name: "Leopard")
+  }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
   static let repository = "https://github.com/eli32-vlc/PowerPCBridge.git"
@@ -111,10 +128,29 @@ final class AppModel: ObservableObject {
       refresh()
     }
   }
-  /// Empty: the system root inside the checkout, sysroots/10.5.
-  @Published var sysrootChoice: String {
+  @Published var bottles: [Bottle] {
     didSet {
-      UserDefaults.standard.set(sysrootChoice, forKey: "sysrootPath")
+      saveBottles()
+      refresh()
+    }
+  }
+  @Published var selectedBottleID: String = "" {
+    didSet {
+      UserDefaults.standard.set(selectedBottleID, forKey: "selectedBottleID")
+      refresh()
+    }
+  }
+  var selectedBottleIndex: Int {
+    bottles.firstIndex { $0.id == selectedBottleID } ?? 0
+  }
+  var selectedBottle: Bottle { bottles[selectedBottleIndex] }
+
+  /// Empty means the system root inside the checkout, sysroots/10.5.
+  var sysrootChoice: String {
+    get { bottles[selectedBottleIndex].sysrootChoice }
+    set {
+      bottles[selectedBottleIndex].sysrootChoice = newValue
+      saveBottles()
       refresh()
     }
   }
@@ -142,16 +178,35 @@ final class AppModel: ObservableObject {
   let installLog = LogBuffer()
   let runLog = LogBuffer()
 
-  // Running programs.
-  @Published private(set) var recentApplications: [URL] = []
-  @Published var target: URL? {
-    didSet { assessTarget() }
+  // Programs inside the selected bottle.
+  var recentApplications: [URL] {
+    selectedBottle.applicationPaths.map { URL(fileURLWithPath: $0) }
+  }
+  var target: URL? {
+    get { selectedBottle.targetPath.map { URL(fileURLWithPath: $0) } }
+    set {
+      bottles[selectedBottleIndex].targetPath = newValue?.path
+      saveBottles()
+      assessTarget()
+    }
   }
   @Published private(set) var targetArchitectures: Architectures = []
   @Published private(set) var assessment: TargetAssessment?
-  @Published var mode: RunMode = .auto
-  @Published var hostBonjour: Bool {
-    didSet { UserDefaults.standard.set(hostBonjour, forKey: "hostBonjour") }
+  var mode: RunMode {
+    get { RunMode(rawValue: selectedBottle.runMode) ?? .auto }
+    set {
+      bottles[selectedBottleIndex].runMode = newValue.rawValue
+      saveBottles()
+      objectWillChange.send()
+    }
+  }
+  var hostBonjour: Bool {
+    get { selectedBottle.hostBonjour }
+    set {
+      bottles[selectedBottleIndex].hostBonjour = newValue
+      saveBottles()
+      objectWillChange.send()
+    }
   }
   @Published private(set) var running = false
   private var runCommand: RunningCommand?
@@ -159,21 +214,62 @@ final class AppModel: ObservableObject {
   init() {
     let defaults = UserDefaults.standard
     checkoutPath = defaults.string(forKey: "checkoutPath") ?? Self.enclosingCheckout() ?? Self.defaultCheckout
-    sysrootChoice = defaults.string(forKey: "sysrootPath") ?? ""
-    hostBonjour = defaults.object(forKey: "hostBonjour") == nil ? true : defaults.bool(forKey: "hostBonjour")
-    var seen: Set<String> = []
-    recentApplications = (defaults.stringArray(forKey: "recents") ?? []).compactMap { path in
-      guard FileManager.default.fileExists(atPath: path), seen.insert(path).inserted else { return nil }
-      return URL(fileURLWithPath: path)
+    if let data = defaults.data(forKey: "bottles"),
+       let saved = try? JSONDecoder().decode([Bottle].self, from: data), !saved.isEmpty {
+      bottles = saved
+    } else {
+      var bottle = Bottle.leopard()
+      bottle.sysrootChoice = defaults.string(forKey: "sysrootPath") ?? ""
+      bottle.hostBonjour = defaults.object(forKey: "hostBonjour") == nil ? true : defaults.bool(forKey: "hostBonjour")
+      bottle.applicationPaths = (defaults.stringArray(forKey: "recents") ?? []).filter {
+        FileManager.default.fileExists(atPath: $0)
+      }
+      bottle.targetPath = bottle.applicationPaths.first
+      bottles = [bottle]
     }
-    target = recentApplications.first
+    selectedBottleID = defaults.string(forKey: "selectedBottleID") ?? bottles[0].id
+    if !bottles.contains(where: { $0.id == selectedBottleID }) { selectedBottleID = bottles[0].id }
     refresh()
     assessTarget()
+  }
+
+  private func saveBottles() {
+    if let data = try? JSONEncoder().encode(bottles) {
+      UserDefaults.standard.set(data, forKey: "bottles")
+    }
+  }
+
+  func selectBottle(_ id: String) {
+    guard bottles.contains(where: { $0.id == id }) else { return }
+    selectedBottleID = id
+  }
+
+  func addBottle(named name: String? = nil) {
+    let number = bottles.count + 1
+    let bottle = Bottle(id: UUID().uuidString, name: name ?? "Leopard \(number)")
+    bottles.append(bottle)
+    selectedBottleID = bottle.id
+  }
+
+  func removeBottle(_ id: String) {
+    guard bottles.count > 1, let index = bottles.firstIndex(where: { $0.id == id }) else { return }
+    bottles.remove(at: index)
+    if selectedBottleID == id { selectedBottleID = bottles[0].id }
   }
 
   func selectApplication(_ url: URL, remember: Bool = true) {
     target = url
     if remember { self.remember(url) }
+  }
+
+  func removeApplication(_ url: URL) {
+    bottles[selectedBottleIndex].applicationPaths.removeAll { $0 == url.path }
+    if selectedBottle.targetPath == url.path {
+      bottles[selectedBottleIndex].targetPath = bottles[selectedBottleIndex].applicationPaths.first
+    }
+    saveBottles()
+    assessTarget()
+    objectWillChange.send()
   }
 
   private func assessTarget() {
@@ -479,12 +575,13 @@ final class AppModel: ObservableObject {
     runCommand?.stop()
   }
 
-  /// Keeps the programs most recently run, newest first, for the sidebar.
+  /// Keeps the programs most recently run in this bottle, newest first.
   private func remember(_ url: URL) {
-    var paths = [url.path] + recentApplications.map(\.path).filter { $0 != url.path }
+    var paths = [url.path] + selectedBottle.applicationPaths.filter { $0 != url.path }
     paths = Array(paths.prefix(8))
-    UserDefaults.standard.set(paths, forKey: "recents")
-    recentApplications = paths.map { URL(fileURLWithPath: $0) }
+    bottles[selectedBottleIndex].applicationPaths = paths
+    saveBottles()
+    objectWillChange.send()
   }
 }
 

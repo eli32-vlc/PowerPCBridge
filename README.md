@@ -36,6 +36,15 @@ This is not system emulation. The image is not booted, its kernel is not run, an
 - Your own retail Mac OS X 10.5 Leopard install DVD image. The retail image is universal and contains both PowerPC and Intel system files.
 - Leopard-era programs to run. Apple software is not included in this repository.
 
+The validated retail image is Mac OS X 10.5.4, build 9E25:
+
+| Property | Value |
+| --- | --- |
+| Format | Universal PowerPC/Intel install DVD ISO |
+| Size | 8,413,577,216 bytes |
+| SHA-256 | `5ef6ea01b7d3fafe7dd0d7afc37ae577e334acc7b871b178c6b6197a31d269d5` |
+| MD5 | `49b3720308d6eb5bf6a0a136c0d141cd` |
+
 PowerPC programs do not need Intel SMC keys. The keys are only needed for Leopard's encrypted Intel system programs.
 
 ## Build
