@@ -87,7 +87,7 @@ set_source_files_properties(
   PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-frounding-math")
 
 set_source_files_properties(src/viewer/viewer.mm src/viewer/picker.mm src/viewer/clipboard.mm src/viewer/seamless.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-target_link_libraries(cocaine PRIVATE "-framework CoreFoundation" "-framework IOKit" "-framework Cocoa" "-framework UniformTypeIdentifiers" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO" "-framework OpenGL" "-framework OpenAL" "-framework AudioToolbox" "-framework AudioUnit" "-framework CoreAudio")
+target_link_libraries(cocaine PRIVATE z "-framework CoreFoundation" "-framework IOKit" "-framework Cocoa" "-framework UniformTypeIdentifiers" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO" "-framework OpenGL" "-framework OpenAL" "-framework AudioToolbox" "-framework AudioUnit" "-framework CoreAudio")
 
 enable_testing()
 add_executable(guest-memory-test tests/guest-memory.cpp src/mem/guest_memory.cpp)
@@ -122,7 +122,7 @@ add_test(NAME ppc-jit-oracle COMMAND ppc-jit-oracle-test)
 add_executable(viewer-resize-test tests/viewer-resize.mm src/viewer/clipboard.mm src/viewer/seamless.mm src/session/pacing.cpp src/log.cpp)
 target_include_directories(viewer-resize-test PRIVATE src "${CMAKE_BINARY_DIR}")
 set_source_files_properties(tests/viewer-resize.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-target_link_libraries(viewer-resize-test PRIVATE "-framework Cocoa" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO")
+target_link_libraries(viewer-resize-test PRIVATE z "-framework Cocoa" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO")
 add_test(NAME viewer-resize COMMAND viewer-resize-test)
 set_tests_properties(viewer-resize PROPERTIES SKIP_RETURN_CODE 77)
 # The file picker's helper: its plain functions, then the helper as a process

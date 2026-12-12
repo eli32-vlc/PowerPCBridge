@@ -473,9 +473,9 @@ std::string application_name_for_session(const std::string& session) {
   std::string line;
   while (fgets(bytes, sizeof bytes, pipe)) line += bytes;
   pclose(pipe);
-  size_t marker = line.find(".app/Contents/MacOS/");
+  size_t marker = line.rfind(".app/Contents/MacOS/");
   if (marker == std::string::npos) {
-    marker = line.find(".app");
+    marker = line.rfind(".app");
     if (marker == std::string::npos) return {};
     const size_t after = marker + 4;
     if (after < line.size() && line[after] != ' ' && line[after] != '\n' && line[after] != '/') return {};

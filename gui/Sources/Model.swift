@@ -7,13 +7,12 @@ import Foundation
 
 /// Which half of a universal program to run.
 enum RunMode: String, CaseIterable, Identifiable {
-  case auto, powerpc, intel
+  case auto, powerpc
   var id: String { rawValue }
   var title: String {
     switch self {
     case .auto: return "Auto"
     case .powerpc: return "PowerPC"
-    case .intel: return "Intel"
     }
   }
   /// cocaine's own option for it.
@@ -21,7 +20,6 @@ enum RunMode: String, CaseIterable, Identifiable {
     switch self {
     case .auto: return []
     case .powerpc: return ["--arch", "ppc"]
-    case .intel: return ["--arch", "i386"]
     }
   }
 }
@@ -390,7 +388,7 @@ final class AppModel: ObservableObject {
       return
     }
     targetArchitectures = Architectures.of(target)
-    assessment = CompatibilityInspector.assess(target: target, sysroot: sysrootPath, keysInstalled: keysInstalled)
+    assessment = CompatibilityInspector.assess(target: target, sysroot: sysrootPath)
   }
 
   var isBuilt: Bool { binaryExists }

@@ -11,6 +11,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -102,9 +103,9 @@ std::string guest_application_command(pid_t root) {
 }
 
 size_t guest_application_marker(const std::string& line) {
-  size_t marker = line.find(".app/Contents/MacOS/");
+  size_t marker = line.rfind(".app/Contents/MacOS/");
   if (marker != std::string::npos) return marker;
-  marker = line.find(".app");
+  marker = line.rfind(".app");
   if (marker == std::string::npos) return marker;
   const size_t after = marker + 4;
   if (after < line.size() && line[after] != ' ' && line[after] != '\n' && line[after] != '/')
@@ -175,6 +176,22 @@ CGFloat number(id value, CGFloat fallback) {
 NSInteger integer(id value, NSInteger fallback) {
   return [value isKindOfClass:NSNumber.class] ? [value integerValue] : fallback;
 }
+
+NSData* inflate_zlib(NSData* compressed, NSUInteger expectedLength) {
+  if (!compressed.length || !expectedLength) return nil;
+  NSMutableData* result = [NSMutableData dataWithLength:expectedLength];
+  if (!result) return nil;
+  z_stream stream = {};
+  stream.next_in = (Bytef*)compressed.bytes;
+  stream.avail_in = (uInt)compressed.length;
+  stream.next_out = (Bytef*)result.mutableBytes;
+  stream.avail_out = (uInt)result.length;
+  if (inflateInit(&stream) != Z_OK) return nil;
+  const int status = inflate(&stream, Z_FINISH);
+  const bool valid = status == Z_STREAM_END && stream.total_out == expectedLength;
+  inflateEnd(&stream);
+  return valid ? result : nil;
+}
 }  // namespace
 
 bool seamless_viewer_enabled() { return seamless_env_enabled(); }
@@ -195,12 +212,18 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   int guestX, guestY, guestW, guestH;
   CALayer* picture;
   uint32_t shownFrame;
-  BOOL hasImage, force;
+  BOOL hasImage, force, captureChanged;
+  NSData* capture;
+  NSUInteger captureWidth, captureHeight;
   double scrollX, scrollY;
   double moveX, moveY;
+  BOOL titleDrag;
+  NSPoint downScreen, downWindowOrigin;
+  double downGuestX, downGuestY;
 }
 - (BOOL)show;
 - (void)send:(uint32_t)kind event:(NSEvent*)event;
+- (void)send:(uint32_t)kind event:(NSEvent*)event x:(double)x y:(double)y;
 @end
 
 @implementation CocaineSeamlessView
@@ -229,7 +252,11 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   if (!pixels || !header || guestW <= 0 || guestH <= 0) return false;
   const uint32_t before = __atomic_load_n(&header->frame, __ATOMIC_ACQUIRE);
   if (before & 1) return false;
-  if (hasImage && !force && shownFrame == before) return true;
+  if (hasImage && !force && !captureChanged && shownFrame == before) return true;
+  // After the guest reports a move or resize, wait for the compositor's next
+  // complete frame. Copying the new rectangle immediately can capture the
+  // desktop that has not yet been covered by the moved window.
+  if (hasImage && force && !captureChanged && shownFrame == before) return true;
   const uint32_t width = __atomic_load_n(&header->width, __ATOMIC_RELAXED);
   const uint32_t height = __atomic_load_n(&header->height, __ATOMIC_RELAXED);
   if (!width || !height || (uint64_t)width * height * 4 > pixelCapacity) return false;
@@ -239,18 +266,37 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   NSMutableData* copy = [NSMutableData dataWithLength:rowBytes * guestH];
   if (!copy) return false;
   uint8_t* out = (uint8_t*)copy.mutableBytes;
+  const bool useCapture = capture.length == rowBytes * guestH &&
+                          captureWidth == (NSUInteger)guestW && captureHeight == (NSUInteger)guestH;
+  const uint8_t* shape = useCapture ? (const uint8_t*)capture.bytes : nullptr;
   for (int row = 0; row < guestH; ++row) {
     const uint8_t* source = pixels + ((size_t)(guestY + row) * width + guestX) * 4;
-    memcpy(out + (size_t)row * rowBytes, source, rowBytes);
+    uint8_t* target = out + (size_t)row * rowBytes;
+    memcpy(target, source, rowBytes);
+    if (!useCapture) continue;
+    const uint8_t* shapeRow = shape + (size_t)row * rowBytes;
+    for (int column = 0; column < guestW; ++column) {
+      uint8_t* pixel = target + (size_t)column * 4;
+      const uint8_t* captured = shapeRow + (size_t)column * 4;
+      // Interior pixels come from the live framebuffer. Edge pixels keep the
+      // window server's captured premultiplied color, because the framebuffer
+      // has already blended them with the Leopard desktop behind the window.
+      if (captured[0] == 255) {
+        pixel[0] = 255;
+      } else {
+        memcpy(pixel, captured, 4);
+      }
+    }
   }
   __atomic_thread_fence(__ATOMIC_ACQUIRE);
   if (__atomic_load_n(&header->frame, __ATOMIC_RELAXED) != before) return false;
   CFDataRef data = (CFDataRef)CFBridgingRetain(copy);
   CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
   CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-  CGImageRef image = CGImageCreate(guestW, guestH, 8, 32, rowBytes, space,
-                                   (CGBitmapInfo)kCGImageAlphaNoneSkipFirst |
-                                       (header->big_endian ? kCGBitmapByteOrder32Big : kCGBitmapByteOrder32Little),
+  const CGBitmapInfo bitmapInfo =
+      (CGBitmapInfo)(useCapture ? kCGImageAlphaPremultipliedFirst : kCGImageAlphaNoneSkipFirst) |
+      (header->big_endian ? kCGBitmapByteOrder32Big : kCGBitmapByteOrder32Little);
+  CGImageRef image = CGImageCreate(guestW, guestH, 8, 32, rowBytes, space, bitmapInfo,
                                    provider, NULL, false, kCGRenderingIntentDefault);
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
@@ -263,6 +309,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   shownFrame = before;
   hasImage = YES;
   force = NO;
+  captureChanged = NO;
   return true;
 }
 
@@ -272,6 +319,12 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
 - (void)send:(uint32_t)kind event:(NSEvent*)event {
   const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
   if (self.bounds.size.width <= 0 || self.bounds.size.height <= 0) return;
+  const double x = guestX + std::clamp(p.x, 0.0, self.bounds.size.width - 1);
+  const double y = guestY + std::clamp(self.bounds.size.height - p.y, 0.0, self.bounds.size.height - 1);
+  [self send:kind event:event x:x y:y];
+}
+
+- (void)send:(uint32_t)kind event:(NSEvent*)event x:(double)x y:(double)y {
   int32_t key = 0, extra = 0, more = 0;
   if (kind >= 10 && kind <= 12) {
     key = event.keyCode;
@@ -301,8 +354,6 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
     scrollY -= key;
     scrollX -= more;
   }
-  const double x = guestX + std::clamp(p.x, 0.0, self.bounds.size.width - 1);
-  const double y = guestY + std::clamp(self.bounds.size.height - p.y, 0.0, self.bounds.size.height - 1);
   const int32_t record[6] = {(int32_t)kind, (int32_t)x, (int32_t)y, key, extra, more};
   send_viewer_input(record);
 }
@@ -310,12 +361,36 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
 - (void)keyDown:(NSEvent*)event { [self send:10 event:event]; }
 - (void)keyUp:(NSEvent*)event { [self send:11 event:event]; }
 - (void)flagsChanged:(NSEvent*)event { [self send:12 event:event]; }
-- (void)mouseDown:(NSEvent*)event { [self send:1 event:event]; }
-- (void)mouseUp:(NSEvent*)event { [self send:2 event:event]; }
+- (void)mouseDown:(NSEvent*)event {
+  const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+  downScreen = NSEvent.mouseLocation;
+  downWindowOrigin = self.window.frame.origin;
+  downGuestX = guestX + p.x;
+  downGuestY = guestY + self.bounds.size.height - p.y;
+  // Leopard's standard draggable title area is the top strip of the guest
+  // window. Moving the host mirror with the same delta keeps the pointer
+  // inside it, so the drag events sent to the guest do not clamp at its edge.
+  titleDrag = downGuestY >= guestY && downGuestY < guestY + 24;
+  [self send:1 event:event];
+}
+- (void)mouseUp:(NSEvent*)event {
+  titleDrag = NO;
+  [self send:2 event:event];
+}
 - (void)rightMouseDown:(NSEvent*)event { [self send:3 event:event]; }
 - (void)rightMouseUp:(NSEvent*)event { [self send:4 event:event]; }
 - (void)mouseMoved:(NSEvent*)event { [self send:5 event:event]; }
-- (void)mouseDragged:(NSEvent*)event { [self send:6 event:event]; }
+- (void)mouseDragged:(NSEvent*)event {
+  if (!titleDrag) {
+    [self send:6 event:event];
+    return;
+  }
+  const NSPoint screen = NSEvent.mouseLocation;
+  const double dx = screen.x - downScreen.x;
+  const double dy = screen.y - downScreen.y;
+  [self.window setFrameOrigin:NSMakePoint(downWindowOrigin.x + dx, downWindowOrigin.y + dy)];
+  [self send:6 event:event x:downGuestX + dx y:downGuestY - dy];
+}
 - (void)rightMouseDragged:(NSEvent*)event { [self send:7 event:event]; }
 - (void)scrollWheel:(NSEvent*)event { [self send:22 event:event]; }
 @end
@@ -328,6 +403,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   pid_t writer;
   NSMutableDictionary<NSNumber*, CocaineSeamlessWindow*>* windows;
   NSMutableDictionary<NSNumber*, CocaineSeamlessView*>* views;
+  NSMutableDictionary<NSNumber*, NSData*>* captures;
   int output;
   int input;
   pid_t probe;
@@ -336,6 +412,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
 }
 - (void)update:(NSDictionary*)state;
 - (void)updateMenus:(NSDictionary*)state;
+- (void)updateCapture:(NSDictionary*)state;
 - (void)pressMenuItem:(NSMenuItem*)sender;
 - (void)quit:(id)sender;
 - (void)stopProbe;
@@ -348,6 +425,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   if (!self) return nil;
   windows = [NSMutableDictionary dictionary];
   views = [NSMutableDictionary dictionary];
+  captures = [NSMutableDictionary dictionary];
   output = -1;
   input = -1;
   probe = -1;
@@ -363,7 +441,17 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   const NSInteger level = integer(info[@"level"], 0);
   // loginwindow's wallpaper and window-server desktop coverings live just
   // above or below the desktop key's very negative level.
-  return level < -1000000000;
+  if (level < -1000000000) return YES;
+  // Menu-server strips belong to the window server rather than the guest
+  // application. Match their geometry too, so a localized or renamed strip
+  // cannot appear as a second menu bar on the host desktop.
+  const CGFloat width = header ? (CGFloat)header->width : 0;
+  const CGFloat x = number(info[@"x"], 0);
+  const CGFloat y = number(info[@"y"], 0);
+  const CGFloat w = number(info[@"w"], 0);
+  const CGFloat h = number(info[@"h"], 0);
+  const BOOL systemOwned = integer(info[@"owner"], 0) == 0 || integer(info[@"pid"], 0) == 0;
+  return systemOwned && width > 0 && x <= 1 && y <= 32 && h <= 32 && w >= width * 0.75;
 }
 
 - (NSRect)hostFrame:(NSDictionary*)info {
@@ -456,6 +544,27 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   (void)written;
 }
 
+- (void)updateCapture:(NSDictionary*)state {
+  NSNumber* wid = @(integer(state[@"id"], 0));
+  const NSInteger width = integer(state[@"w"], 0);
+  const NSInteger height = integer(state[@"h"], 0);
+  NSString* encoded = [state[@"pixels"] isKindOfClass:NSString.class] ? state[@"pixels"] : nil;
+  if (!wid.integerValue || width <= 0 || height <= 0 || !encoded.length) return;
+  NSData* compressed = [[NSData alloc] initWithBase64EncodedString:encoded
+                                                           options:NSDataBase64DecodingIgnoreUnknownCharacters];
+  const NSUInteger expected = (NSUInteger)width * (NSUInteger)height * 4;
+  NSData* captured = inflate_zlib(compressed, expected);
+  if (!captured) return;
+  captures[wid] = captured;
+  CocaineSeamlessView* view = views[wid];
+  if (view && view->guestW == width && view->guestH == height) {
+    view->capture = captured;
+    view->captureWidth = (NSUInteger)width;
+    view->captureHeight = (NSUInteger)height;
+    view->captureChanged = YES;
+  }
+}
+
 - (void)update:(NSDictionary*)state {
   NSArray* list = [state[@"windows"] isKindOfClass:NSArray.class] ? state[@"windows"] : @[];
   NSMutableArray<NSDictionary*>* wanted = [NSMutableArray array];
@@ -478,7 +587,8 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
                       backing:NSBackingStoreBuffered
                         defer:NO];
       window.releasedWhenClosed = NO;
-      window.opaque = YES;
+      window.opaque = NO;
+      window.backgroundColor = NSColor.clearColor;
       window.hasShadow = YES;
       window.acceptsMouseMovedEvents = YES;
       NSString* title = [info[@"title"] isKindOfClass:NSString.class] ? info[@"title"] : @"Leopard window";
@@ -487,6 +597,13 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
       view->pixels = pixels;
       view->header = header;
       view->pixelCapacity = pixelCapacity;
+      NSData* captured = captures[wid];
+      if (captured) {
+        view->capture = captured;
+        view->captureWidth = (NSUInteger)llround(w);
+        view->captureHeight = (NSUInteger)llround(h);
+        view->captureChanged = YES;
+      }
       window.contentView = view;
       windows[wid] = window;
       views[wid] = view;
@@ -502,6 +619,18 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
     view->guestY = nextY;
     view->guestW = nextW;
     view->guestH = nextH;
+    if (view->capture && (view->captureWidth != (NSUInteger)nextW || view->captureHeight != (NSUInteger)nextH)) {
+      view->capture = nil;
+      view->captureWidth = view->captureHeight = 0;
+    } else if (!view->capture) {
+      NSData* captured = captures[wid];
+      if (captured.length == (NSUInteger)nextW * (NSUInteger)nextH * 4) {
+        view->capture = captured;
+        view->captureWidth = (NSUInteger)nextW;
+        view->captureHeight = (NSUInteger)nextH;
+        view->captureChanged = YES;
+      }
+    }
     NSString* title = [info[@"title"] isKindOfClass:NSString.class] ? info[@"title"] : @"Leopard window";
     window.title = title.length ? title : @"Leopard window";
     window.alphaValue = std::clamp(number(info[@"alpha"], 1), (CGFloat)0, (CGFloat)1);
@@ -515,6 +644,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
     CocaineSeamlessWindow* window = windows[wid];
     [windows removeObjectForKey:wid];
     [views removeObjectForKey:wid];
+    [captures removeObjectForKey:wid];
     [window close];
   }
   // The guest list is top-to-bottom. Re-apply only that relative order;
@@ -616,6 +746,8 @@ int run_seamless_viewer(const uint8_t* map, size_t size, const DisplayFileHeader
               if (windows) [controller update:windows];
               NSDictionary* menus = decode_probe_state(line, @"M");
               if (menus) [controller updateMenus:menus];
+              NSDictionary* capture = decode_probe_state(line, @"C");
+              if (capture) [controller updateCapture:capture];
             });
           }
         }

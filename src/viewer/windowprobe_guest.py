@@ -7,6 +7,7 @@ import select
 import sys
 import time
 import errno
+import zlib
 from ctypes import byref, c_float, c_int, c_longlong, c_uint, c_void_p, Structure
 
 cg = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/Frameworks/CoreGraphics.framework/CoreGraphics")
@@ -15,6 +16,23 @@ ax = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/Frame
 
 class CGRect(Structure):
     _fields_ = [("x", c_float), ("y", c_float), ("w", c_float), ("h", c_float)]
+
+cg.CGWindowListCreateImage.argtypes = [CGRect, c_uint, c_uint, c_uint]
+cg.CGWindowListCreateImage.restype = c_void_p
+cg.CGImageGetWidth.argtypes = [c_void_p]
+cg.CGImageGetWidth.restype = ctypes.c_long
+cg.CGImageGetHeight.argtypes = [c_void_p]
+cg.CGImageGetHeight.restype = ctypes.c_long
+cg.CGImageGetBytesPerRow.argtypes = [c_void_p]
+cg.CGImageGetBytesPerRow.restype = ctypes.c_long
+cg.CGImageGetDataProvider.argtypes = [c_void_p]
+cg.CGImageGetDataProvider.restype = c_void_p
+cg.CGDataProviderCopyData.argtypes = [c_void_p]
+cg.CGDataProviderCopyData.restype = c_void_p
+cf.CFDataGetLength.argtypes = [c_void_p]
+cf.CFDataGetLength.restype = ctypes.c_long
+cf.CFDataGetBytePtr.argtypes = [c_void_p]
+cf.CFDataGetBytePtr.restype = c_void_p
 
 cg.CGSCreateCString.argtypes = [ctypes.c_char_p]
 cg.CGSCreateCString.restype = c_void_p
@@ -269,6 +287,42 @@ def collect_windows():
     return {"windows": windows}
 
 
+def capture_window_image(wid):
+    image = cg.CGWindowListCreateImage(CGRect(float("inf"), float("inf"), 0.0, 0.0), 8, wid, 0)
+    if not image:
+        return None
+    width = cg.CGImageGetWidth(image)
+    height = cg.CGImageGetHeight(image)
+    rowbytes = cg.CGImageGetBytesPerRow(image)
+    provider = cg.CGImageGetDataProvider(image)
+    data = cg.CGDataProviderCopyData(provider) if provider else None
+    length = cf.CFDataGetLength(data) if data else 0
+    if not data or width <= 0 or height <= 0 or rowbytes < width * 4 or length < rowbytes * height:
+        if data:
+            cf.CFRelease(data)
+        cf.CFRelease(image)
+        return None
+    raw = ctypes.string_at(cf.CFDataGetBytePtr(data), length)
+    packed = "".join(raw[y * rowbytes:y * rowbytes + width * 4] for y in range(height))
+    cf.CFRelease(data)
+    cf.CFRelease(image)
+    return {
+        "id": int(wid),
+        "w": int(width),
+        "h": int(height),
+        "pixels": base64.b64encode(zlib.compress(packed, 9)),
+    }
+
+
+def capture_candidate(window):
+    title = window.get("title", u"")
+    if title in (u"Desktop", u"Backstop Menubar", u"Shared Menubar"):
+        return False
+    if window.get("level", 0) < -1000000000:
+        return False
+    return True
+
+
 def emit(prefix, state):
     payload = base64.b64encode(plistlib.writePlistToString(state))
     sys.stdout.write(prefix + payload + "\n")
@@ -314,6 +368,7 @@ def drain_commands(refs):
 last_windows = None
 last_menus = None
 menu_refs = {}
+capture_keys = set()
 next_menu_scan = 0
 application_window_seen = False
 while True:
@@ -329,6 +384,15 @@ while True:
             sys.stdout.write("W" + payload + "\n")
             sys.stdout.flush()
             last_windows = payload
+        for window in state.get("windows", []):
+            key = (window.get("id", 0), int(window.get("w", 0)), int(window.get("h", 0)))
+            if not key[0] or key in capture_keys or not capture_candidate(window):
+                continue
+            capture_keys.add(key)
+            capture = capture_window_image(key[0])
+            if capture is not None:
+                emit("C", capture)
+            break
     if application_window_seen and now >= next_menu_scan:
         old_refs = menu_refs
         menu_refs = {}

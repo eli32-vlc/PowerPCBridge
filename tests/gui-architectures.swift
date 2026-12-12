@@ -145,7 +145,7 @@ struct ArchitectureTests {
     try Data().write(to: bundledFile)
     precondition(CompatibilityInspector.dependencyExists(bundledDependency, executable: dynamicFile, sysroot: dir.path),
                  "executable-relative dependency not resolved")
-    let assessment = CompatibilityInspector.assess(target: dynamicFile, sysroot: dir.path, keysInstalled: false)
+    let assessment = CompatibilityInspector.assess(target: dynamicFile, sysroot: dir.path)
     precondition(assessment.missingDependencies == [dependency], "missing dependency not reported")
     precondition(assessment.canRunPowerPC, "PowerPC architecture missing from assessment")
 

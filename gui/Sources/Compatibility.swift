@@ -52,7 +52,7 @@ enum CompatibilityInspector {
     bundleURL(for: target)?.executableURL ?? target
   }
 
-  static func assess(target: URL, sysroot: String, keysInstalled: Bool) -> TargetAssessment {
+  static func assess(target: URL, sysroot: String) -> TargetAssessment {
     let executable = executable(of: target)
     let architectures = Architectures.of(target)
     let dependencies = machODependencies(of: executable)
@@ -65,7 +65,7 @@ enum CompatibilityInspector {
     if architectures.contains(.powerpc) {
       items.append(CompatibilityItem(title: "PowerPC code", detail: "present", state: .good))
     } else if architectures.contains(.intel) {
-      items.append(CompatibilityItem(title: "PowerPC code", detail: "Intel only; PowerPC mode unavailable", state: .warning))
+      items.append(CompatibilityItem(title: "PowerPC code", detail: "Intel only; unsupported", state: .warning))
     } else {
       items.append(CompatibilityItem(title: "PowerPC code", detail: "not present", state: .bad))
     }
@@ -78,10 +78,6 @@ enum CompatibilityInspector {
       }
     } else {
       items.append(CompatibilityItem(title: "Leopard libraries", detail: "no dynamic library list found", state: .unknown))
-    }
-
-    if architectures.contains(.intel), !architectures.contains(.powerpc), !keysInstalled {
-      items.append(CompatibilityItem(title: "Intel windowed apps", detail: "SMC keys not installed", state: .warning))
     }
 
     return TargetAssessment(version: version(of: target),
