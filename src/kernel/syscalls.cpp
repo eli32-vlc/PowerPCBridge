@@ -936,6 +936,21 @@ SysRet Process::bsd_syscall(Thread& t, u32 num, SysArgs& a) {
           mem_.w16(arg + 16, (u16)ifr.ifr_flags);
           r = SysRet::ok();
         }
+      } else if (request == 0xC0206921 ||  // SIOCGIFADDR
+                 request == 0xC0206922 ||  // SIOCGIFDSTADDR
+                 request == 0xC0206923 ||  // SIOCGIFBRDADDR
+                 request == 0xC0206925) {  // SIOCGIFNETMASK
+        struct ifreq ifr = {};
+        static_assert(sizeof ifr == 32);
+        if (!mem_.copy_in(&ifr, arg, sizeof ifr)) {
+          r = SysRet::err(EFAULT);
+        } else if (ioctl(fd, request, &ifr) != 0) {
+          r = SysRet::err(errno);
+        } else if (!mem_.copy_out(arg, &ifr, sizeof ifr)) {
+          r = SysRet::err(EFAULT);
+        } else {
+          r = SysRet::ok();
+        }
       } else if (request == 0xC0086924) {  // SIOCGIFCONF
         if (!mem_.range_ok(arg, 8, GuestMemory::kWrite)) {
           r = SysRet::err(EFAULT);
