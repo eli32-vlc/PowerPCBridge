@@ -369,6 +369,7 @@ final class AppModel: ObservableObject {
         "CFBundleName": baseName,
         "CFBundlePackageType": "APPL",
         "CFBundleVersion": "1",
+        "LSBackgroundOnly": true,
       ]
       if let iconName { plist["CFBundleIconFile"] = iconName }
       let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
