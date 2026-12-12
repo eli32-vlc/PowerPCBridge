@@ -463,8 +463,59 @@ static bool viewer_kept_from_guest(uint32_t kind) {
 }
 @end
 
+std::string application_name_for_session(const std::string& session) {
+  int root = 0;
+  if (sscanf(session.c_str(), "cocaine.session.%d.", &root) != 1 || root <= 0) return {};
+  const std::string command = "ps -o command= -p " + std::to_string(root) + " 2>/dev/null";
+  FILE* pipe = popen(command.c_str(), "r");
+  if (!pipe) return {};
+  char bytes[8192];
+  std::string line;
+  while (fgets(bytes, sizeof bytes, pipe)) line += bytes;
+  pclose(pipe);
+  const size_t marker = line.find(".app/Contents/MacOS/");
+  if (marker == std::string::npos) return {};
+  const size_t slash = line.rfind('/', marker);
+  if (slash == std::string::npos || slash + 1 >= marker) return {};
+  return line.substr(slash + 1, marker - slash - 1);
+}
+
+// macOS names the application menu after this otherwise unbundled viewer.
+// Re-exec it through a link named for the guest application, so the real
+// menu bar carries that application's name instead of the engine's.
+void reexec_viewer_named_for_guest(const char* path, const std::string& session,
+                                   const std::string& self, const std::string& sysroot) {
+  if (getenv("COCAINE_VIEWER_NAMED")) return;
+  std::string name = application_name_for_session(session);
+  if (name.empty()) return;
+  for (char& c : name) if (c == '/') c = '_';
+  char tmp[PATH_MAX] = "/tmp/";
+  confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof tmp);
+  const std::string pattern = std::string(tmp) + "cocaine-viewer-XXXXXX";
+  std::vector<char> dir(pattern.begin(), pattern.end());
+  dir.push_back(0);
+  if (!mkdtemp(dir.data())) return;
+  const std::string link = std::string(dir.data()) + "/" + name;
+  if (symlink(self.c_str(), link.c_str()) != 0) return;
+  setenv("COCAINE_VIEWER_NAMED", "1", 1);
+  setenv("COCAINE_VIEWER_LINK", link.c_str(), 1);
+  std::string sessionFlag = "--session", rootFlag = "--sysroot", viewFlag = "--view";
+  std::string sessionValue = session, rootValue = sysroot, fileValue = path;
+  std::vector<char> executable(link.begin(), link.end());
+  executable.push_back(0);
+  char* argv[] = {executable.data(), sessionFlag.data(), sessionValue.data(),
+                  rootFlag.data(), rootValue.data(), viewFlag.data(), fileValue.data(), nullptr};
+  execv(link.c_str(), argv);
+}
+
 int run_viewer(const char* path, const std::string& session,
                const std::string& self, const std::string& sysroot) {
+  if (const char* link = getenv("COCAINE_VIEWER_LINK")) {
+    unlink(link);
+    rmdir((std::string(link).substr(0, std::string(link).find_last_of('/'))).c_str());
+    unsetenv("COCAINE_VIEWER_LINK");
+  }
+  if (seamless_viewer_enabled()) reexec_viewer_named_for_guest(path, session, self, sysroot);
   const int fd = open(path, O_RDONLY);
   struct stat st;
   if (fd < 0 || fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(DisplayFileHeader)) return 1;

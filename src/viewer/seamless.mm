@@ -89,6 +89,22 @@ pid_t start_window_probe(const std::string& self, const std::string& sysroot,
   return child;
 }
 
+std::string guest_application_name(pid_t root) {
+  if (root <= 0) return {};
+  const std::string command = "ps -o command= -p " + std::to_string(root) + " 2>/dev/null";
+  FILE* pipe = popen(command.c_str(), "r");
+  if (!pipe) return {};
+  char bytes[8192];
+  std::string line;
+  while (fgets(bytes, sizeof bytes, pipe)) line += bytes;
+  pclose(pipe);
+  const size_t marker = line.find(".app/Contents/MacOS/");
+  if (marker == std::string::npos) return {};
+  const size_t slash = line.rfind('/', marker);
+  if (slash == std::string::npos || slash + 1 >= marker) return {};
+  return line.substr(slash + 1, marker - slash - 1);
+}
+
 NSDictionary* decode_probe_state(NSString* line, NSString* prefix) {
   if (![line hasPrefix:prefix] || line.length < 2) return nil;
   NSData* data = [[NSData alloc] initWithBase64EncodedString:[line substringFromIndex:1]
@@ -263,6 +279,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   int output;
   int input;
   pid_t probe;
+  NSString* applicationTitle;
   BOOL terminating;
 }
 - (void)update:(NSDictionary*)state;
@@ -282,6 +299,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   output = -1;
   input = -1;
   probe = -1;
+  applicationTitle = nil;
   return self;
 }
 
@@ -357,6 +375,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
     if (index == 0) continue;
     NSDictionary* info = entry;
     NSString* title = [info[@"title"] isKindOfClass:NSString.class] ? info[@"title"] : @"";
+    if (index == 1 && applicationTitle.length) title = applicationTitle;
     if (!title.length) continue;
     if (!applicationName) applicationName = title;
     NSMenu* submenu = [[NSMenu alloc] initWithTitle:title];
@@ -374,6 +393,7 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
       [(NSMutableDictionary*)info setObject:applicationName forKey:@"CFBundleName"];
   }
   NSApp.mainMenu = main;
+  if (applicationName && main.itemArray.count) [main.itemArray[0] setTitle:applicationName];
 }
 
 - (void)pressMenuItem:(NSMenuItem*)sender {
@@ -501,6 +521,11 @@ int run_seamless_viewer(const uint8_t* map, size_t size, const DisplayFileHeader
                         const std::string& session, const std::string& self,
                         const std::string& sysroot) {
   @autoreleasepool {
+    int session_root = 0;
+    if (sscanf(session.c_str(), "cocaine.session.%d.", &session_root) != 1) session_root = 0;
+    const std::string application = guest_application_name(session_root);
+    if (!application.empty()) NSProcessInfo.processInfo.processName = @(application.c_str());
+
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 
@@ -512,8 +537,7 @@ int run_seamless_viewer(const uint8_t* map, size_t size, const DisplayFileHeader
 
     int output = -1;
     int input = -1;
-    int session_root = 0;
-    if (sscanf(session.c_str(), "cocaine.session.%d.", &session_root) != 1) session_root = 0;
+    if (!application.empty()) controller->applicationTitle = @(application.c_str());
     controller->probe = start_window_probe(self, sysroot, session, session_root, &output, &input);
     controller->output = output;
     controller->input = input;
