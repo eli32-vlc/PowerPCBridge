@@ -417,7 +417,13 @@ int main(int argc, char** argv) {
     if (strcmp(argv[3], "--preview") == 0) {
       NSString* preview = [NSString stringWithFormat:@"%s/Applications/Preview.app/Contents/MacOS/Preview", argv[2]];
       if (access(preview.fileSystemRepresentation, X_OK) != 0) return 77;
-      return preview_clipboard(argv[1], argv[2], true) && preview_clipboard(argv[1], argv[2], false) ? 0 : 1;
+      const bool powerpc = preview_clipboard(argv[1], argv[2], true);
+      NSString* keys = [NSString stringWithFormat:@"%s/.cocaine/osk", argv[2]];
+      if (!getenv("COCAINE_OSK") && access(keys.fileSystemRepresentation, R_OK) != 0) {
+        fprintf(stderr, "skipping i386 Preview: Apple's encrypted window services key file is absent\n");
+        return powerpc ? 0 : 1;
+      }
+      return powerpc && preview_clipboard(argv[1], argv[2], false) ? 0 : 1;
     }
     std::ifstream source(argv[3]);
     std::string script((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());

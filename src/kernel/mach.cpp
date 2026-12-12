@@ -1481,6 +1481,8 @@ bool Process::kernel_rpc(Thread& t, u32 name, const KPort& port, u32 msg, u32 si
           reply = m.finish();
           return true;
         }
+        case 3830:  // vm_upl_unmap: cleanup for a page list cocaine does not model
+          return simple(kSuccess);
         case 3812:
         case 3826: {  // vm_map and vm_map_64 (address, size, mask, flags, object, offset, ...) -> address
           // The second differs only in a 64-bit offset, which moves what follows it.

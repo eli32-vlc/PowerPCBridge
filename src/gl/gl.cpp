@@ -472,6 +472,21 @@ u32 choose_pixel_format(GuestCall& c, u32 attribs, const char* api) {
   CGLPixelFormatObj pf = nullptr;
   GLint n = 0;
   CGLError error = CGLChoosePixelFormat(attrs, &pf, &n);
+  if ((error != kCGLNoError || !pf || n <= 0) && pf) {
+    CGLReleasePixelFormat(pf);
+    pf = nullptr;
+  }
+  if (error != kCGLNoError || !pf || n <= 0) {
+    // Headless and virtualized Macs can have no accelerated renderer. Leopard
+    // programs still expect their pixel format request to succeed, so use the
+    // software renderer there rather than failing before the first frame.
+    const CGLPixelFormatAttribute software_attrs[] = {
+        kCGLPFAColorSize, (CGLPixelFormatAttribute)24, kCGLPFAAlphaSize,
+        (CGLPixelFormatAttribute)8, kCGLPFADepthSize, (CGLPixelFormatAttribute)24, kCGLPFAStencilSize,
+        (CGLPixelFormatAttribute)8, kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_Legacy,
+        (CGLPixelFormatAttribute)0};
+    error = CGLChoosePixelFormat(software_attrs, &pf, &n);
+  }
   if (error != kCGLNoError || !pf || n <= 0) {
     if (pf) CGLReleasePixelFormat(pf);
     agl_error(error != kCGLNoError ? error : kCGLBadPixelFormat, "choosing a pixel format");

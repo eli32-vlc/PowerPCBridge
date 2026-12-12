@@ -179,6 +179,10 @@ struct CodePatch {
 
 constexpr u32 lfs(u32 fr, u32 ra, s32 d) { return 0xC0000000u | fr << 21 | ra << 16 | ((u32)d & 0xFFFF); }
 
+constexpr int kCoreGraphicsOriginal = 0;
+constexpr int kCoreGraphics1054 = 1;
+constexpr int kCoreGraphics1056 = 2;
+
 // Leopard's window server makes its virtual display 1280 x 1024, in two
 // places in CoreGraphics: the rectangle CGXConstructVirtualFramebufferSet
 // gives the framebuffer (two float constants), and the display modes it
@@ -187,17 +191,22 @@ constexpr u32 lfs(u32 fr, u32 ra, s32 d) { return 0xC0000000u | fr << 21 | ra <<
 // loads of the constants are pointed at the size cocaine keeps in the comm
 // page, Intel's constants (immediates in the code) are replaced, and the
 // table is rewritten in place.
-std::vector<CodePatch> display_size_patches(bool powerpc, bool leopard_1056) {
+std::vector<CodePatch> display_size_patches(bool powerpc, int variant) {
   u32 w = 0, h = 0;
   guest_display_size(w, h);
   std::vector<CodePatch> out;
   if (powerpc) {
     const s32 W = (s32)(s16)(kPPCDisplaySizeAddr & 0xFFFF), H = W + 4;
-    if (leopard_1056) {
+    if (variant == kCoreGraphics1056) {
       out = {{0xF4A20, lfs(0, 26, 22596), lfs(0, 0, H)},
              {0xF4A24, lfs(13, 25, 23136), lfs(13, 0, W)},
              {0xF4AAC, lfs(13, 2, 22596), lfs(13, 0, H)},
              {0xF4AB0, lfs(0, 9, 23136), lfs(0, 0, W)}};
+    } else if (variant == kCoreGraphics1054) {
+      out = {{0xF452C, lfs(0, 26, 3808), lfs(0, 0, H)},
+             {0xF4530, lfs(13, 25, 3812), lfs(13, 0, W)},
+             {0xF45B8, lfs(13, 2, 3808), lfs(13, 0, H)},
+             {0xF45BC, lfs(0, 9, 3812), lfs(0, 0, W)}};
     } else {
       out = {{0xF413C, lfs(0, 26, -4460), lfs(0, 0, H)},
              {0xF4140, lfs(13, 25, -4292), lfs(13, 0, W)},
@@ -209,15 +218,20 @@ std::vector<CodePatch> display_size_patches(bool powerpc, bool leopard_1056) {
     u32 bw, bh;
     memcpy(&bw, &fw, 4);
     memcpy(&bh, &fh, 4);
-    if (leopard_1056) {
+    if (variant == kCoreGraphics1056) {
       out = {{0x15449C, 0x44A00000u, bw}, {0x1544A3, 0x44800000u, bh}, {0x15452D, 0x44A00000u, bw},
              {0x154534, 0x44800000u, bh}};
+    } else if (variant == kCoreGraphics1054) {
+      out = {{0x154960, 0x44A00000u, bw}, {0x154967, 0x44800000u, bh}, {0x1549F1, 0x44A00000u, bw},
+             {0x1549F8, 0x44800000u, bh}};
     } else {
       out = {{0x154140, 0x44A00000u, bw}, {0x154147, 0x44800000u, bh}, {0x1541D1, 0x44A00000u, bw},
              {0x1541D8, 0x44800000u, bh}};
     }
   }
-  const u32 table = leopard_1056 ? (powerpc ? 0x56FE78 : 0x693D50) : (powerpc ? 0x56C000 : 0x6904B0);
+  const u32 table = variant == kCoreGraphics1056 ? (powerpc ? 0x56FE78 : 0x693D50)
+                    : variant == kCoreGraphics1054 ? (powerpc ? 0x56938C : 0x68DAD0)
+                                   : (powerpc ? 0x56C000 : 0x6904B0);
   const u32 rows[3] = {0x540, 0xA00, 0x1400}, now[3] = {w + 64, w * 2, w * 4};
   for (u32 k = 0; k < 3; k++) {
     const u32 entry = table + 0xC8 * k;
@@ -225,7 +239,7 @@ std::vector<CodePatch> display_size_patches(bool powerpc, bool leopard_1056) {
     out.push_back({entry + 4, 1024, h});
     out.push_back({entry + 12, rows[k], now[k]});
   }
-  if (powerpc && leopard_1056) {
+  if (powerpc && variant == kCoreGraphics1056) {
     // The first three modes are 1x1 placeholders, not 640x480 modes.
     // Reuse two unsupported 8-bit slots for RGB555 and 32-bit 640x480;
     // keep the existing 800x600, 1024x768 and configured true-color modes.
@@ -366,9 +380,9 @@ void Process::note_code_mapping(u32 at, u32 len, int fd, u64 offset) {
   bool known_ppc_1056 = false;
   if (ends_with(img.path, kCoreGraphics) && read_image(img)) {
     u32 done = 0;
-    size_t count = display_size_patches(powerpc, false).size();
-    for (bool leopard_1056 : {false, true}) {
-      const std::vector<CodePatch> patches = display_size_patches(powerpc, leopard_1056);
+    size_t count = display_size_patches(powerpc, kCoreGraphicsOriginal).size();
+    for (int variant : {kCoreGraphicsOriginal, kCoreGraphics1054, kCoreGraphics1056}) {
+      const std::vector<CodePatch> patches = display_size_patches(powerpc, variant);
       bool matches = true;
       for (const CodePatch& p : patches) {
         const u32 where = p.addr + img.slide;
@@ -383,7 +397,7 @@ void Process::note_code_mapping(u32 at, u32 len, int fd, u64 offset) {
         mem_.w32(p.addr + img.slide, p.replace);
         done++;
       }
-      known_ppc_1056 = powerpc && leopard_1056;
+      known_ppc_1056 = powerpc && variant == kCoreGraphics1056;
       break;
     }
     if (done != count) {
