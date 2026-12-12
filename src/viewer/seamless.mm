@@ -330,8 +330,15 @@ bool seamless_viewer_enabled() { return seamless_env_enabled(); }
   [self send:1 event:event];
 }
 - (void)mouseUp:(NSEvent*)event {
+  if (titleDrag) {
+    const NSPoint screen = NSEvent.mouseLocation;
+    const double dx = screen.x - downScreen.x;
+    const double dy = screen.y - downScreen.y;
+    [self send:2 event:event x:downGuestX + dx y:downGuestY - dy];
+  } else {
+    [self send:2 event:event];
+  }
   titleDrag = NO;
-  [self send:2 event:event];
 }
 - (void)rightMouseDown:(NSEvent*)event { [self send:3 event:event]; }
 - (void)rightMouseUp:(NSEvent*)event { [self send:4 event:event]; }
