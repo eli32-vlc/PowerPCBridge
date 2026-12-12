@@ -373,6 +373,9 @@ static void set_guest_pref(const std::string& path, CFStringRef key, CFPropertyL
 
 void Server::configure_window_server() {
   prepare_menu_logo(sysroot_);
+  const std::string accessibility = sysroot_ + "/private/var/db/.AccessibilityAPIEnabled";
+  const int accessibility_file = open(accessibility.c_str(), O_WRONLY | O_CREAT, 0644);
+  if (accessibility_file >= 0) close(accessibility_file);
   // Keep Leopard's point and pixel coordinates identical by default.
   // Its unfinished resolution independence remains an explicit opt-in.
   {
