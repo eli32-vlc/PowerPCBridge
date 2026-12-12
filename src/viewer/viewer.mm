@@ -473,8 +473,13 @@ std::string application_name_for_session(const std::string& session) {
   std::string line;
   while (fgets(bytes, sizeof bytes, pipe)) line += bytes;
   pclose(pipe);
-  const size_t marker = line.find(".app/Contents/MacOS/");
-  if (marker == std::string::npos) return {};
+  size_t marker = line.find(".app/Contents/MacOS/");
+  if (marker == std::string::npos) {
+    marker = line.find(".app");
+    if (marker == std::string::npos) return {};
+    const size_t after = marker + 4;
+    if (after < line.size() && line[after] != ' ' && line[after] != '\n' && line[after] != '/') return {};
+  }
   const size_t slash = line.rfind('/', marker);
   if (slash == std::string::npos || slash + 1 >= marker) return {};
   return line.substr(slash + 1, marker - slash - 1);
