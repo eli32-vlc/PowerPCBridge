@@ -109,6 +109,11 @@ add_executable(ppc-fpscr-test tests/ppc-fpscr.cpp src/cpu/ppc/ppc_interp.cpp
 target_include_directories(ppc-fpscr-test PRIVATE src)
 add_test(NAME ppc-fpscr COMMAND ppc-fpscr-test)
 set_tests_properties(ppc-fpscr PROPERTIES ENVIRONMENT "COCAINE_JIT=1")
+add_executable(ppc-jit-oracle-test tests/ppc-jit-oracle.cpp
+  src/cpu/bridge/ppc_decode.cpp src/cpu/bridge/ppc_interp.cpp
+  src/cpu/bridge/ppc_vector.cpp src/cpu/bridge/ppc_jit.cpp)
+target_include_directories(ppc-jit-oracle-test PRIVATE src)
+add_test(NAME ppc-jit-oracle COMMAND ppc-jit-oracle-test)
 add_executable(viewer-resize-test tests/viewer-resize.mm src/viewer/clipboard.mm src/session/pacing.cpp src/log.cpp)
 target_include_directories(viewer-resize-test PRIVATE src "${CMAKE_BINARY_DIR}")
 set_source_files_properties(tests/viewer-resize.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
