@@ -13,6 +13,16 @@ app=$out/PowerPCBridge.app
 rm -rf "$app" "$out/AppIcon.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
+root=$(cd "$here/.." && pwd)
+if [ ! -x "$root/build/cocaine" ]; then
+  cmake -S "$root" -B "$root/build" -G Ninja >/dev/null
+  cmake --build "$root/build" >/dev/null
+fi
+cp "$root/build/cocaine" "$app/Contents/Resources/cocaine"
+cp "$root/tools/import-sysroot.sh" "$app/Contents/Resources/import-sysroot.sh"
+cp "$root/tools/install-software.sh" "$app/Contents/Resources/install-software.sh"
+chmod +x "$app/Contents/Resources/cocaine" "$app/Contents/Resources/import-sysroot.sh" "$app/Contents/Resources/install-software.sh"
+
 swiftc -O -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library \
   -o "$app/Contents/MacOS/PowerPCBridge" "$here"/Sources/*.swift
 cp "$here/Info.plist" "$app/Contents/Info.plist"
