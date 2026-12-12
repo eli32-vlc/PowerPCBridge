@@ -117,11 +117,89 @@ int GuestMemory::map_shared_at(u32 addr, u64 size, u8 prot,
 }
 
 u32 GuestMemory::map_shared_file(u64 size, u8 prot, int fd, u64 offset, u32 lo, u64 hi) {
-  if (offset & (host_page_ - 1)) return 0;
+  const u64 lead = offset & (host_page_ - 1);
+  const u64 aligned = offset - lead;
   const int host_prot = (prot & kWrite) ? PROT_READ | PROT_WRITE : PROT_READ;
   return map_shared(size, prot, lo, hi, [&](void* at, u64 len) {
-    return mmap(at, len, host_prot, MAP_SHARED | MAP_FIXED, fd, (off_t)offset) != MAP_FAILED;
-  });
+    return mmap(at, len, host_prot, MAP_SHARED | MAP_FIXED, fd, (off_t)aligned) != MAP_FAILED;
+  }, lead);
+}
+
+u32 GuestMemory::map_private_file(u64 size, u8 prot, int fd, u64 offset, u32 lo, u64 hi) {
+  const u64 lead = offset & (host_page_ - 1);
+  const u64 aligned = offset - lead;
+  const int host_prot = PROT_READ | PROT_WRITE;
+  return map_shared(size, prot, lo, hi, [&](void* at, u64 len) {
+    return mmap(at, len, host_prot, MAP_PRIVATE | MAP_FIXED, fd, (off_t)aligned) != MAP_FAILED;
+  }, lead);
+}
+
+int GuestMemory::map_private_file_at(u32 addr, u64 size, u8 prot, int fd, u64 offset) {
+  const u64 lead = offset & (host_page_ - 1);
+  const u64 aligned = offset - lead;
+  const int host_prot = PROT_READ | PROT_WRITE;
+  return map_shared_at(addr, size, prot, [&](void* at, u64 len) {
+    void* mapped = mmap(at, len, host_prot, MAP_PRIVATE | MAP_FIXED, fd, (off_t)aligned);
+    if (mapped == MAP_FAILED && getenv("COCAINE_MMAP_DEBUG")) {
+      fprintf(stderr, "private file mmap failed: errno %d at %p len %llx off %llx\n", errno, at,
+              (unsigned long long)len, (unsigned long long)aligned);
+    }
+    return mapped != MAP_FAILED;
+  }, lead);
+}
+
+bool GuestMemory::map_private_file_fixed(u32 addr, u64 size, u8 prot, int fd, u64 offset) {
+  if (!size || (addr & kPageMask) || host_page_offset(addr) != (offset & (host_page_ - 1))) return false;
+  if (!map(addr, size, prot)) return false;
+
+  const u64 hp = host_page_;
+  const u32 first_phase = host_page_offset(addr);
+  u64 head = first_phase ? hp - first_phase : 0;
+  if (head > size) head = size;
+  const u64 inner = head < size ? (size - head) & ~(hp - 1) : 0;
+  const u32 inner_at = addr + (u32)head;
+  bool backed = true;
+  if (inner) {
+    const int host_prot = PROT_READ | PROT_WRITE;
+    backed = mmap(host(inner_at), inner, host_prot, MAP_PRIVATE | MAP_FIXED, fd,
+                  (off_t)(offset + head)) != MAP_FAILED;
+    if (backed) {
+      std::lock_guard<std::mutex> lk(mu_);
+      for (u64 a = inner_at; a < inner_at + inner; a += kPageSize) pages_[a / kPageSize] |= kShared;
+    }
+  }
+  if (!backed) return false;
+
+  auto copy_piece = [&](u32 to, u64 from, u64 bytes) {
+    u64 done = 0;
+    while (done < bytes) {
+      const ssize_t n = pread(fd, host(to) + done, bytes - done, (off_t)(from + done));
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        return false;
+      }
+      if (!n) break;
+      done += (u64)n;
+    }
+    return true;
+  };
+  if ((head && !copy_piece(addr, offset, head)) ||
+      !copy_piece(inner_at + (u32)inner, offset + head + inner, size - head - inner)) {
+    return false;
+  }
+  if (getenv("COCAINE_MMAP_DEBUG")) {
+    for (u64 pos = 0; pos < size; pos += 4096) {
+      u8 want[16], got[16];
+      const ssize_t n = pread(fd, want, sizeof want, (off_t)(offset + pos));
+      memcpy(got, host(addr + (u32)pos), sizeof got);
+      const size_t bytes = n > 0 ? (size_t)n : 0;
+      if (bytes && memcmp(want, got, bytes) != 0) {
+        fprintf(stderr, "fixed file content mismatch at %x+%llx\n", addr, (unsigned long long)pos);
+        break;
+      }
+    }
+  }
+  return true;
 }
 
 u32 GuestMemory::map_alone(u64 size, u8 prot, u32 lo, u64 hi) {

@@ -58,6 +58,14 @@ class GuestMemory {
   // done: the host can only share whole pages of its own, larger, size, so
   // the offset must be a multiple of that.
   u32 map_shared_file(u64 size, u8 prot, int fd, u64 offset, u32 lo, u64 hi);
+  // The private form: clean pages stay file-backed and shared by the host
+  // pager, while writes become this process's own copy-on-write pages.
+  u32 map_private_file(u64 size, u8 prot, int fd, u64 offset, u32 lo, u64 hi);
+  // The same at an exact guest address. Returns as map_shared_at does.
+  int map_private_file_at(u32 addr, u64 size, u8 prot, int fd, u64 offset);
+  // Maps an exact fixed range as file-backed memory wherever whole host
+  // pages fit inside it, copying only the partial pages at its ends.
+  bool map_private_file_fixed(u32 addr, u64 size, u8 prot, int fd, u64 offset);
   // The general form: finds room for `size` bytes (rounded up to whole host
   // pages) that starts on a host page, and has `place` put shared memory of
   // some kind there. Returns the guest address, or 0.

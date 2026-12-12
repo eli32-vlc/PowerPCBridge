@@ -24,6 +24,8 @@
 #include <cerrno>
 #include <csignal>
 
+#include <vector>
+
 #include "kernel/guest_struct.h"
 #include "kernel/process.h"
 
@@ -297,8 +299,97 @@ u32 Process::machdep_call(Thread& t, u32 num, SysArgs& a) {
   return r;
 }
 
+// A fixed private file mapping can be file-backed on the host only when the
+// guest address and file offset agree modulo the host's 16 KB page. Leopard's
+// linker used 4 KB pages, so they often do not. For those files cocaine keeps
+// a local cache copy with a small zero prefix: shifting every file byte by
+// the constant difference makes the whole library mappable in place. The
+// copy never leaves this machine, and clean pages stay shared by the pager.
+int aligned_file_copy(int fd, u64 delta, u64 offset, u64 len, u64 host_page, u64& cache_offset) {
+  if (!delta) {
+    cache_offset = offset;
+    return dup(fd);
+  }
+  struct stat st;
+  char source[MAXPATHLEN];
+  if (fstat(fd, &st) != 0 || fcntl(fd, F_GETPATH, source) != 0) return -1;
+  const char* home = getenv("HOME");
+  if (!home) return -1;
+  const std::string root = std::string(home) + "/Library/Caches";
+  const std::string dir = root + "/PowerPCBridge/mmap-align-v2";
+  mkdir(root.c_str(), 0700);
+  mkdir((root + "/PowerPCBridge").c_str(), 0700);
+  mkdir(dir.c_str(), 0700);
+  char name[128];
+  const u64 logical = offset + delta;
+  const u64 lead = logical & (host_page - 1);
+  cache_offset = lead;
+  snprintf(name, sizeof name, "%llx-%llx-%llx-%llx-%llx-%llx-%llx.shift",
+           (unsigned long long)st.st_dev, (unsigned long long)st.st_ino,
+           (unsigned long long)st.st_size, (unsigned long long)st.st_mtimespec.tv_sec,
+           (unsigned long long)st.st_mtimespec.tv_nsec, (unsigned long long)offset,
+           (unsigned long long)len);
+  const std::string path = dir + "/" + name;
+  const off_t wanted = (off_t)(lead + len);
+  struct stat have;
+  if (stat(path.c_str(), &have) == 0 && have.st_size == wanted) return open(path.c_str(), O_RDONLY);
+
+  const std::string temp = path + "." + std::to_string(getpid());
+  const int out = open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (out < 0) return -1;
+  u8 zeros[16384] = {};
+  u64 left = lead;
+  bool ok = true;
+  while (left && ok) {
+    const size_t n = left > sizeof zeros ? sizeof zeros : (size_t)left;
+    ok = write(out, zeros, n) == (ssize_t)n;
+    left -= n;
+  }
+  std::vector<u8> copy(1 << 20);
+  u64 at = 0;
+  while (ok && at < len) {
+    ssize_t want = (ssize_t)copy.size();
+    if ((u64)want > len - at) want = (ssize_t)(len - at);
+    const ssize_t n = pread(fd, copy.data(), (size_t)want, (off_t)(offset + at));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      ok = false;
+      break;
+    }
+    if (!n) break;
+    ssize_t put = 0;
+    while (put < n) {
+      const ssize_t w = write(out, copy.data() + put, (size_t)(n - put));
+      if (w <= 0) {
+        ok = false;
+        break;
+      }
+      put += w;
+    }
+    if (!ok) break;
+    at += (u64)n;
+  }
+  if (ok && ftruncate(out, wanted) != 0) ok = false;
+  close(out);
+  if (!ok) {
+    unlink(temp.c_str());
+    return -1;
+  }
+  if (rename(temp.c_str(), path.c_str()) != 0) {
+    unlink(temp.c_str());
+    if (stat(path.c_str(), &have) != 0 || have.st_size != wanted) return -1;
+  }
+  return open(path.c_str(), O_RDONLY);
+}
+
 SysRet Process::sys_mmap(u32 addr, u32 len, u32 prot, u32 flags, s32 fd, u64 offset) {
   if (!len) return SysRet::err(EINVAL);
+  if (getenv("COCAINE_MMAP_DEBUG") && !(flags & kMapAnon)) {
+    std::fprintf(stderr, "mmap file fd %d addr %08x len %x prot %x flags %x off %llx phase a%llx o%llx\n", fd,
+                 addr, len, prot, flags, (unsigned long long)offset,
+                 (unsigned long long)(addr & (mem_.host_page() - 1)),
+                 (unsigned long long)(offset & (mem_.host_page() - 1)));
+  }
   const u64 size = ((u64)len + 0xFFF) & ~0xFFFull;
   u32 at;
   if ((flags & kMapShared) && !(flags & (kMapAnon | kMapFixed))) {
@@ -310,6 +401,33 @@ SysRet Process::sys_mmap(u32 addr, u32 len, u32 prot, u32 flags, s32 fd, u64 off
     if (at) return SysRet::ok(at);
     if (prot & 2) {
       log_warn("a shared file mapping could not be shared; changes made through it stay private");
+    }
+  }
+  if (!(flags & (kMapAnon | kMapFixed | kMapShared))) {
+    u32 filed = addr ? mem_.map_private_file(len, (u8)(prot & 7), fd, offset, addr, 0xC0000000u) : 0;
+    if (!filed) filed = mem_.map_private_file(len, (u8)(prot & 7), fd, offset, 0x1000, 0xC0000000u);
+    if (filed) {
+      if (prot & 4) note_code_mapping(filed, len, fd, offset);
+      return SysRet::ok(filed);
+    }
+  }
+  if ((flags & kMapFixed) && !(flags & (kMapAnon | kMapShared)) && !getenv("COCAINE_NO_FILE_BACKED_FIXED")) {
+    const u64 hp = mem_.host_page();
+    const u64 delta = ((u64)mem_.host_page_offset(addr) + hp - (offset & (hp - 1))) & (hp - 1);
+    u64 cache_offset = offset + delta;
+    const int backing = aligned_file_copy(fd, delta, offset, len, hp, cache_offset);
+    if (backing >= 0) {
+      mem_.unmap(addr, len);
+      const int placed = mem_.map_private_file_fixed(addr, len, (u8)(prot & 7), backing, cache_offset) ? 0 : 2;
+      if (getenv("COCAINE_MMAP_DEBUG")) {
+        std::fprintf(stderr, "fixed file backing fd %d addr %08x len %x off %llx delta %llx placed %d\n",
+                     backing, addr, len, (unsigned long long)offset, (unsigned long long)delta, placed);
+      }
+      close(backing);
+      if (!placed) {
+        if (prot & 4) note_code_mapping(addr, len, fd, offset);
+        return SysRet::ok(addr);
+      }
     }
   }
   if (flags & kMapFixed) {
@@ -325,8 +443,6 @@ SysRet Process::sys_mmap(u32 addr, u32 len, u32 prot, u32 flags, s32 fd, u64 off
   if (!mem_.map(at, size, (u8)(prot & 7))) return SysRet::err(ENOMEM);
 
   if (!(flags & kMapAnon)) {
-    // Other file mappings are private copies: guest pages are 4 KB and host
-    // pages 16 KB, so the host can't map the file in place.
     u64 done = 0;
     while (done < len) {
       const ssize_t n = pread(fd, mem_.host(at) + done, len - done, (off_t)(offset + done));
