@@ -654,6 +654,67 @@ void aglDestroyRendererInfo(GuestCall& c) {
   agl_error(kCGLNoError, "destroying renderer information");
 }
 
+// The extensions offered by both the host and cocaine. ARB programs are
+// advertised for Halo even though not all of their entry points are done yet.
+const char* const kExtensions[] = {
+    "GL_ARB_multitexture", "GL_EXT_compiled_vertex_array", "GL_ARB_texture_env_combine",
+    "GL_EXT_texture_env_combine", "GL_ARB_texture_env_add", "GL_EXT_texture_env_add", "GL_ARB_texture_env_dot3",
+    "GL_EXT_texture_filter_anisotropic", "GL_SGIS_generate_mipmap", "GL_EXT_abgr", "GL_EXT_bgra",
+    "GL_ARB_texture_border_clamp", "GL_EXT_texture_edge_clamp", "GL_SGIS_texture_edge_clamp", "GL_EXT_stencil_wrap",
+    "GL_ARB_texture_cube_map", "GL_EXT_separate_specular_color", "GL_EXT_packed_pixels", "GL_APPLE_packed_pixels",
+    "GL_EXT_texture_lod_bias", "GL_EXT_rescale_normal", "GL_ARB_texture_non_power_of_two",
+    "GL_ARB_texture_compression", "GL_EXT_texture_compression_s3tc",
+    "GL_ARB_texture_rectangle", "GL_EXT_texture_rectangle",
+    "GL_ARB_vertex_program", "GL_ARB_fragment_program",
+};
+
+
+u32 gl_string_result(GuestCall& c, GLenum name) {
+  static std::mutex mu;
+  static std::unordered_map<GLenum, u32> made;
+  std::lock_guard<std::mutex> lk(mu);
+  auto it = made.find(name);
+  if (it != made.end()) return it->second;
+  const char* host = (const char*)glGetString(name);
+  if (!host) return 0;
+  std::string s = host;
+  if (name == GL_EXTENSIONS) {
+    std::string kept;
+    for (const char* e : kExtensions) {
+      const std::string padded = " " + s + " ";
+      if (padded.find(std::string(" ") + e + " ") != std::string::npos) kept += std::string(e) + " ";
+    }
+    s = kept;
+  } else if (name == GL_RENDERER) {
+    s += " (through cocaine)";
+  } else if (name == GL_VERSION) {
+    s = "1.5 " + s;
+  }
+  const u32 at = c.scratch((u32)s.size() + 1);
+  if (at) memcpy(c.mem.host(at), s.c_str(), s.size() + 1);
+  made[name] = at;
+  return at;
+}
+
+// Leopard's GL context handle is also the dispatch object libGL reaches into.
+// Frameworks normally use the public API, but QuartzComposer reads the
+// glGetString entry itself. Give the handle that layout rather than an
+// opaque token.
+void context_gl_get_string(GuestCall& c) {
+  const u32 handle = c.i();
+  const GLenum name = (GLenum)c.i();
+  Context* x = context_of(handle);
+  if (!x) {
+    c.ret(0);
+    return;
+  }
+  const CGLContextObj before = CGLGetCurrentContext();
+  CGLSetCurrentContext(x->cgl);
+  const u32 result = gl_string_result(c, name);
+  CGLSetCurrentContext(before);
+  c.ret(result);
+}
+
 u32 create_context(GuestCall& c, u32 format, u32 share) {
   g_big = c.powerpc;
   CGLPixelFormatObj pf = nullptr;
@@ -681,8 +742,17 @@ u32 create_context(GuestCall& c, u32 format, u32 share) {
     delete x;
     return 0;
   }
+  const u32 object = c.scratch(4096);
+  if (!object) {
+    CGLDestroyContext(x->cgl);
+    delete x;
+    agl_error(kCGLBadContext, "creating a context");
+    return 0;
+  }
+  x->handle = object;
+  c.mem.w32(object, object);
+  c.mem.w32(object + 472, native_function(c.process, "context_glGetString", context_gl_get_string));
   std::lock_guard<std::mutex> lk(g_mu);
-  x->handle = g_next_handle += 0x10;
   x->pixel_format = format;
   g_contexts[x->handle] = x;
   agl_error(kCGLNoError, "creating a context");
@@ -1238,8 +1308,11 @@ void cglGetParameter(GuestCall& c) {
 
 void cglGetVirtualScreen(GuestCall& c) {
   Context* x = context_of(c.i());
-  if (!x) return c.ret(10004);
-  c.ret((u32)x->virtual_screen);
+  const u32 out = c.i();
+  if (!x) return c.ret(kCGLBadContext);
+  if (!out || !c.mem.range_ok(out, 4, GuestMemory::kWrite)) return c.ret(kCGLBadAddress);
+  c.mem.w32(out, (u32)x->virtual_screen);
+  c.ret(kCGLNoError);
 }
 
 void cglSetVirtualScreen(GuestCall& c) {
@@ -1639,51 +1712,8 @@ void glGetDoublev_(GuestCall& c) {
   }
 }
 
-// The extensions offered by both the host and cocaine. ARB programs are
-// advertised for Halo even though not all of their entry points are done yet.
-const char* const kExtensions[] = {
-    "GL_ARB_multitexture", "GL_EXT_compiled_vertex_array", "GL_ARB_texture_env_combine",
-    "GL_EXT_texture_env_combine", "GL_ARB_texture_env_add", "GL_EXT_texture_env_add", "GL_ARB_texture_env_dot3",
-    "GL_EXT_texture_filter_anisotropic", "GL_SGIS_generate_mipmap", "GL_EXT_abgr", "GL_EXT_bgra",
-    "GL_ARB_texture_border_clamp", "GL_EXT_texture_edge_clamp", "GL_SGIS_texture_edge_clamp", "GL_EXT_stencil_wrap",
-    "GL_ARB_texture_cube_map", "GL_EXT_separate_specular_color", "GL_EXT_packed_pixels", "GL_APPLE_packed_pixels",
-    "GL_EXT_texture_lod_bias", "GL_EXT_rescale_normal", "GL_ARB_texture_non_power_of_two",
-    "GL_ARB_texture_compression", "GL_EXT_texture_compression_s3tc",
-    "GL_ARB_texture_rectangle", "GL_EXT_texture_rectangle",
-    "GL_ARB_vertex_program", "GL_ARB_fragment_program",
-};
 void glGetString_(GuestCall& c) {
-  const GLenum name = c.i();
-  static std::mutex mu;
-  static std::unordered_map<GLenum, u32> made;
-  std::lock_guard<std::mutex> lk(mu);
-  auto it = made.find(name);
-  if (it != made.end()) {
-    c.ret(it->second);
-    return;
-  }
-  const char* host = (const char*)glGetString(name);
-  if (!host) {  // no context yet: nothing to say, and nothing to remember
-    c.ret(0);
-    return;
-  }
-  std::string s = host;
-  if (name == GL_EXTENSIONS) {
-    std::string kept;
-    for (const char* e : kExtensions) {
-      const std::string padded = " " + s + " ";
-      if (padded.find(std::string(" ") + e + " ") != std::string::npos) kept += std::string(e) + " ";
-    }
-    s = kept;
-  } else if (name == GL_RENDERER) {
-    s += " (through cocaine)";
-  } else if (name == GL_VERSION) {
-    s = "1.5 " + s;  // what the game can use; the rest it can't reach anyway
-  }
-  const u32 at = c.scratch((u32)s.size() + 1);
-  if (at) memcpy(c.mem.host(at), s.c_str(), s.size() + 1);
-  made[name] = at;
-  c.ret(at);
+  c.ret(gl_string_result(c, (GLenum)c.i()));
 }
 
 // ---- GL: matrices -------------------------------------------------------------
