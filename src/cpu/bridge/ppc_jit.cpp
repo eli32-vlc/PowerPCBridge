@@ -9,9 +9,13 @@
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -47,6 +51,8 @@ struct Region {
   std::mutex mutex;
   std::unordered_map<u32, u32> blocks;  // guest pc -> byte offset
   std::unordered_map<u32, u32> counts;   // guest pc -> guest instructions
+  std::unordered_map<u32, u64> hashes;   // guest pc -> instruction-byte hash
+  bool cache_loaded = false;
 };
 
 Region g_region;
@@ -462,6 +468,101 @@ bool emit_one(Emitter& m, const Insn& insn) {
 
 using Entry = u32 (*)(PPCState*);
 
+// Translation cache format, versioned because the emitter and PPCState layout
+// are part of the contract. Each record is followed by its ARM64 bytes:
+// magic u32, version u32, pc u32, instruction count u32, code bytes u32,
+// hash u64.
+constexpr u32 kCacheMagic = 0x50424331u;  // PBC1
+constexpr u32 kCacheVersion = 1;
+constexpr u32 kCacheHeader = 28;
+
+u64 instruction_hash(const u8* mem, u32 pc, u32 count) {
+  u64 hash = 1469598103934665603ull;
+  for (u32 i = 0; i < count * 4; i++) {
+    hash ^= mem[pc + i];
+    hash *= 1099511628211ull;
+  }
+  return hash;
+}
+
+std::string cache_path() {
+  const char* home = getenv("HOME");
+  if (!home) return {};
+  return std::string(home) + "/Library/Caches/PowerPCBridge/ppc-jit-v1.cache";
+}
+
+void ensure_cache_directory() {
+  const char* home = getenv("HOME");
+  if (!home) return;
+  const std::string root = std::string(home) + "/Library/Caches";
+  mkdir(root.c_str(), 0700);
+  mkdir((root + "/PowerPCBridge").c_str(), 0700);
+}
+
+bool read_exact(int fd, void* out, size_t bytes) {
+  return read(fd, out, bytes) == (ssize_t)bytes;
+}
+
+void load_cache() {
+  WriteExecutive write;
+  if (g_region.cache_loaded) return;
+  g_region.cache_loaded = true;
+  const std::string path = cache_path();
+  if (path.empty()) return;
+  int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) return;
+  unsigned loaded = 0;
+  for (;;) {
+    u8 header[kCacheHeader];
+    const ssize_t got = read(fd, header, sizeof(header));
+    if (got == 0) break;
+    if (got != (ssize_t)sizeof(header)) break;
+    u32 magic, version, pc, count, code_bytes;
+    u64 hash;
+    __builtin_memcpy(&magic, header, 4);
+    __builtin_memcpy(&version, header + 4, 4);
+    __builtin_memcpy(&pc, header + 8, 4);
+    __builtin_memcpy(&count, header + 12, 4);
+    __builtin_memcpy(&code_bytes, header + 16, 4);
+    __builtin_memcpy(&hash, header + 20, 8);
+    if (magic != kCacheMagic || version != kCacheVersion || count == 0 ||
+        count > kMaxBlockInsns || code_bytes == 0 || code_bytes > 8192) break;
+    const u32 at = (g_region.used + 63u) & ~63u;
+    if (at + code_bytes > kRegionSize) break;
+    if (!read_exact(fd, g_region.base + at, code_bytes)) break;
+    sys_icache_invalidate(g_region.base + at, code_bytes);
+    g_region.used = (at + code_bytes + 63u) & ~63u;
+    g_region.blocks[pc] = at;
+    g_region.counts[pc] = count;
+    g_region.hashes[pc] = hash;
+    loaded++;
+  }
+  close(fd);
+  if (getenv("POWERPCBRIDGE_JIT_CACHE_DEBUG")) std::fprintf(stderr, "bridge-jit cache: loaded %u blocks\n", loaded);
+}
+
+void save_cache_entry(u32 pc, u32 count, u64 hash, const void* code, u32 code_bytes) {
+  const std::string path = cache_path();
+  if (path.empty()) return;
+  ensure_cache_directory();
+  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+  if (fd < 0) return;
+  flock(fd, LOCK_EX);
+  u8 header[kCacheHeader] = {};
+  const u32 magic = kCacheMagic, version = kCacheVersion;
+  __builtin_memcpy(header, &magic, 4);
+  __builtin_memcpy(header + 4, &version, 4);
+  __builtin_memcpy(header + 8, &pc, 4);
+  __builtin_memcpy(header + 12, &count, 4);
+  __builtin_memcpy(header + 16, &code_bytes, 4);
+  __builtin_memcpy(header + 20, &hash, 8);
+  const bool ok = write(fd, header, sizeof(header)) == (ssize_t)sizeof(header) &&
+                  write(fd, code, code_bytes) == (ssize_t)code_bytes;
+  flock(fd, LOCK_UN);
+  close(fd);
+  if (!ok) unlink(path.c_str());
+}
+
 bool ensure_region() {
   if (g_region.tried) return g_region.base != nullptr;
   g_region.tried = true;
@@ -512,8 +613,11 @@ u32 translate(PPCState& s, u32 pc, u32& count) {
   }
   sys_icache_invalidate(g_region.base + at, bytes);
   g_region.used = (at + bytes + 63u) & ~63u;
+  const u64 hash = instruction_hash(s.mem, start, n);
   g_region.blocks[start] = at;
   g_region.counts[start] = n;
+  g_region.hashes[start] = hash;
+  save_cache_entry(start, n, hash, g_region.base + at, bytes);
   count = n;
   return at;
 }
@@ -521,9 +625,9 @@ u32 translate(PPCState& s, u32 pc, u32& count) {
 }  // namespace
 
 void jit_flush() {
-  std::lock_guard<std::mutex> lock(g_region.mutex);
-  g_region.blocks.clear();
-  g_region.counts.clear();
+  // Cached blocks are validated against the live guest instruction bytes every
+  // time they are considered. Memory invalidation therefore does not need to
+  // discard translations, which also lets reverted or unchanged code reuse them.
 }
 
 PPCStop jit_run(PPCState& s, u64 max_insns) {
@@ -535,12 +639,14 @@ PPCStop jit_run(PPCState& s, u64 max_insns) {
     {
       std::lock_guard<std::mutex> lock(g_region.mutex);
       if (!ensure_region()) return interpret(s, left);
+      load_cache();
       auto found = g_region.blocks.find(pc);
       if (found == g_region.blocks.end()) {
         offset = translate(s, pc, count);
       } else {
         offset = found->second;
         count = g_region.counts[pc];
+        if (g_region.hashes[pc] != instruction_hash(s.mem, pc, count)) offset = 0;
       }
     }
 
