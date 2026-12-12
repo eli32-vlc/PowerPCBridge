@@ -10,7 +10,7 @@ dmg=$out/PowerPCBridge.dmg
 volume=PowerPCBridge
 
 sh "$here/build.sh"
-rm -rf "$stage" "$raw" "$dmg" "$out/dmg-background" "$out/dmg-mount"
+rm -rf "$stage" "$raw" "$dmg" "$out/dmg-background"
 mkdir -p "$stage/.background"
 cp -R "$app" "$stage/PowerPCBridge.app"
 ln -s /Applications "$stage/Applications"
@@ -18,7 +18,6 @@ swiftc -O -o "$out/dmg-background" "$here/make-dmg-background.swift"
 "$out/dmg-background" "$stage/.background/background.png"
 
 hdiutil create -srcfolder "$stage" -volname "$volume" -fs HFS+ -format UDRW "$raw" >/dev/null
-mkdir -p "$out/dmg-mount"
 hdiutil attach -readwrite -noverify -noautoopen "$raw" >/dev/null
 if osascript >/tmp/powerpcbridge-dmg-layout.log 2>&1 <<'APPLESCRIPT'
 tell application "Finder"
@@ -47,7 +46,6 @@ else
   cat /tmp/powerpcbridge-dmg-layout.log >&2
 fi
 hdiutil detach "/Volumes/$volume" -quiet || hdiutil detach "/Volumes/$volume" -force -quiet
-rmdir "$out/dmg-mount" 2>/dev/null || true
 hdiutil convert "$raw" -format UDZO -imagekey zlib-level=9 -o "$dmg" >/dev/null
 rm -f "$raw"
 echo "built $dmg"

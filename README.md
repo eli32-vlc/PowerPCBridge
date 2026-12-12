@@ -82,7 +82,7 @@ The repository includes freestanding PowerPC and 32-bit Intel guest binaries, so
 
 The engine already runs Leopard command-line tools, Cocoa and Carbon applications, games, sound, OpenGL, OpenAL, file sharing through mounted volumes, and the guest window server.
 
-Known limitations include incomplete QuickTime support, no Finder or Dock, limited routing socket support, incomplete behavior in some complex text-editing layouts, and installer packages that depend on custom installer scripts. Simple package payloads, application bundles and application disk images install through the launcher.
+Known limitations include incomplete QuickTime support, no Finder or Dock, limited routing socket support and installer packages that depend on custom installer scripts. Simple package payloads, application bundles and application disk images install through the launcher.
 
 ## License and provenance
 
