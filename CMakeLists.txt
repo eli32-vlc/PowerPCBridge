@@ -170,6 +170,8 @@ add_test(NAME mdns-bridge
 set_tests_properties(mdns-bridge PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME import-sysroot
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/import-sysroot-test.sh)
+add_test(NAME install-software
+  COMMAND sh ${CMAKE_SOURCE_DIR}/tests/install-software-test.sh)
 add_test(NAME guest-network
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/network.sh $<TARGET_FILE:cocaine>)
 set_tests_properties(guest-network PROPERTIES SKIP_RETURN_CODE 77)

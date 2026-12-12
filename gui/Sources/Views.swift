@@ -326,6 +326,7 @@ struct ApplicationsCard: View {
                 .contentShape(Rectangle())
                 .onTapGesture { model.selectApplication(application, remember: false) }
                 .contextMenu {
+                  Button("Create Shortcut in Applications") { _ = model.createShortcut(for: application) }
                   if model.isRemembered(application) {
                     Button("Remove from Bottle") { model.removeApplication(application) }
                   }
@@ -335,7 +336,12 @@ struct ApplicationsCard: View {
         }
         .frame(maxHeight: 318)
       }
-      Button("Add Application…") { chooseProgram() }
+      HStack(spacing: 8) {
+        Button("Add…") { chooseProgram() }
+        Button("Install…") { chooseInstaller() }
+          .disabled(model.busy != nil || !model.sysrootReady)
+      }
+      .controlSize(.small)
     }
   }
 
@@ -343,6 +349,14 @@ struct ApplicationsCard: View {
     if let url = choosePath(directory: false, types: [.application, .unixExecutable, .item],
                             message: "Choose a PowerPC or 32-bit Intel Mac app") {
       model.selectApplication(url)
+    }
+  }
+
+  private func chooseInstaller() {
+    let types = ["app", "dmg", "iso", "cdr", "img", "pkg", "mpkg"].compactMap { UTType(filenameExtension: $0) }
+    if let url = choosePath(directory: false, types: types + [.diskImage],
+                            message: "Choose an application, package or disk image to install") {
+      Task { await model.installSoftware(from: url) }
     }
   }
 }

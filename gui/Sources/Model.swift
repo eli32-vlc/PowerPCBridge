@@ -154,8 +154,35 @@ final class AppModel: ObservableObject {
       refresh()
     }
   }
-  var sysrootPath: String { sysrootChoice.isEmpty ? checkoutPath + "/sysroots/10.5" : sysrootChoice }
-  var binaryPath: String { checkoutPath + "/build/cocaine" }
+  static var bundledEngine: String? {
+    guard let path = Bundle.main.resourceURL?.appendingPathComponent("cocaine").path,
+          FileManager.default.isExecutableFile(atPath: path) else { return nil }
+    return path
+  }
+
+  static var bundledImporter: String? {
+    guard let path = Bundle.main.resourceURL?.appendingPathComponent("import-sysroot.sh").path,
+          FileManager.default.fileExists(atPath: path) else { return nil }
+    return path
+  }
+
+  static var bundledInstaller: String? {
+    guard let path = Bundle.main.resourceURL?.appendingPathComponent("install-software.sh").path,
+          FileManager.default.fileExists(atPath: path) else { return nil }
+    return path
+  }
+
+  static var standaloneSysroot: String {
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    return support.appendingPathComponent("PowerPCBridge/Bottles/Leopard").path
+  }
+
+  var sysrootPath: String {
+    if !sysrootChoice.isEmpty { return sysrootChoice }
+    if Self.bundledEngine != nil, Self.enclosingCheckout() == nil { return Self.standaloneSysroot }
+    return checkoutPath + "/sysroots/10.5"
+  }
+  var binaryPath: String { Self.bundledEngine ?? checkoutPath + "/build/cocaine" }
   var keysFile: String { sysrootPath + "/.cocaine/osk" }
   private var builtCommitFile: String { checkoutPath + "/build/.built-commit" }
 
@@ -283,6 +310,71 @@ final class AppModel: ObservableObject {
     saveBottles()
     assessTarget()
     objectWillChange.send()
+  }
+
+  private static func shellQuote(_ value: String) -> String {
+    "'" + value.replacingOccurrences(of: "'", with: "'\''") + "'"
+  }
+
+  /// Makes a small double-clickable host app that starts this target in this bottle.
+  @discardableResult
+  func createShortcut(for target: URL) -> URL? {
+    let fm = FileManager.default
+    let baseName = target.deletingPathExtension().lastPathComponent
+      .replacingOccurrences(of: "/", with: "-")
+    let bottleName = selectedBottle.name.replacingOccurrences(of: "/", with: "-")
+    let folder = URL(fileURLWithPath: "/Applications/PowerPCBridge/\(bottleName)")
+    let destination = folder.appendingPathComponent("\(baseName).app")
+    do {
+      try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+      if fm.fileExists(atPath: destination.path) {
+        try fm.trashItem(at: destination, resultingItemURL: nil)
+      }
+      let contents = destination.appendingPathComponent("Contents")
+      let macos = contents.appendingPathComponent("MacOS")
+      let resources = contents.appendingPathComponent("Resources")
+      try fm.createDirectory(at: macos, withIntermediateDirectories: true)
+      try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+
+      let executable = "Launcher"
+      let arguments = mode.arguments + [target.path]
+      let commandArguments = arguments.map(Self.shellQuote).joined(separator: " ")
+      let engine = Self.shellQuote(binaryPath)
+      let script = """
+      #!/bin/sh
+      exec env COCAINE_SYSROOT=\(Self.shellQuote(sysrootPath)) COCAINE_SEAMLESS=1 COCAINE_HOST_BONJOUR=\(hostBonjour ? "1" : "0") \(engine) \(commandArguments)
+
+      """
+      let executableURL = macos.appendingPathComponent(executable)
+      try script.write(to: executableURL, atomically: true, encoding: .utf8)
+      try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executableURL.path)
+
+      var iconName: String?
+      if let bundle = Bundle(url: target),
+         let icon = bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String {
+        let iconFile = icon.hasSuffix(".icns") ? icon : icon + ".icns"
+        let source = bundle.resourceURL?.appendingPathComponent(iconFile)
+        if let source, fm.fileExists(atPath: source.path) {
+          try? fm.copyItem(at: source, to: resources.appendingPathComponent(iconFile))
+          iconName = iconFile
+        }
+      }
+      var plist: [String: Any] = [
+        "CFBundleExecutable": executable,
+        "CFBundleIdentifier": "dev.PowerPCBridge.shortcut.\(UUID().uuidString)",
+        "CFBundleName": baseName,
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": "1",
+      ]
+      if let iconName { plist["CFBundleIconFile"] = iconName }
+      let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+      try data.write(to: contents.appendingPathComponent("Info.plist"))
+      runLog.add("Shortcut created at \(destination.path)...")
+      return destination
+    } catch {
+      runLog.add("Shortcut failed: \(error.localizedDescription)...")
+      return nil
+    }
   }
 
   private func assessTarget() {
@@ -450,10 +542,23 @@ final class AppModel: ObservableObject {
     }
   }
 
+  /// Installs a Leopard-era application, package or disk image into this bottle.
+  func installSoftware(from source: URL) async {
+    await perform("Installing \(source.lastPathComponent)") {
+      if let bundled = Self.bundledInstaller {
+        return await step(bundled, [sysrootPath, source.path])
+      }
+      return await step("/bin/sh", ["tools/install-software.sh", sysrootPath, source.path], in: checkoutPath)
+    }
+  }
+
   /// Unpacks Leopard from its install disc image into the system root.
   func importSysroot(from image: URL) async {
     await perform("Importing Leopard from \(image.lastPathComponent)") {
-      await step("/bin/sh", ["tools/import-sysroot.sh", image.path, sysrootPath], in: checkoutPath)
+      if let bundled = Self.bundledImporter {
+        return await step(bundled, [image.path, sysrootPath])
+      }
+      return await step("/bin/sh", ["tools/import-sysroot.sh", image.path, sysrootPath], in: checkoutPath)
     }
   }
 
