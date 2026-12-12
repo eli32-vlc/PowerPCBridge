@@ -1028,41 +1028,48 @@ struct EngineView: View {
             .foregroundStyle(.secondary)
 
           SectionHeader(title: "Status")
-          StatusRow(title: "Build tools",
-                    detail: model.missingTools.isEmpty ? "available" : "missing: " + model.missingTools.joined(separator: ", "),
-                    state: model.missingTools.isEmpty ? .good : .bad)
-          StatusRow(title: "Source",
-                    detail: model.hasCheckout ? "\(model.branch ?? "unknown") at \(short(model.head))" : "not downloaded",
-                    state: model.hasCheckout ? .good : .bad)
-          StatusRow(title: "Updates", detail: updateText, state: updateState)
-          StatusRow(title: "Build", detail: buildText, state: buildState)
-          StatusRow(title: "Location", detail: model.checkoutPath, state: .unknown)
-
-          SectionHeader(title: "Actions")
-          HStack(spacing: 10) {
-            if !model.hasCheckout {
-              Button("Download and Build") { Task { await model.install() } }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.missingTools.isEmpty || model.busy != nil)
-            } else {
-              Button("Check for Updates") { Task { await model.checkForUpdates() } }
-                .disabled(model.busy != nil)
-              Button("Update and Rebuild") { Task { await model.update() } }
-                .disabled((model.behind ?? 0) == 0 && model.buildIsCurrent || model.busy != nil)
-              Button(model.isBuilt ? "Rebuild" : "Build") { Task { await model.build() } }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.busy != nil)
-            }
-            Button("Choose Source…") {
-              if let url = choosePath(directory: true, message: "Choose a PowerPCBridge source checkout") {
-                model.checkoutPath = url.path
-              }
-            }
+          if AppModel.usesBundledEngine {
+            StatusRow(title: "Engine", detail: "bundled with PowerPCBridge", state: .good)
+            StatusRow(title: "Location", detail: model.binaryPath, state: .unknown)
+          } else {
+            StatusRow(title: "Build tools",
+                      detail: model.missingTools.isEmpty ? "available" : "missing: " + model.missingTools.joined(separator: ", "),
+                      state: model.missingTools.isEmpty ? .good : .bad)
+            StatusRow(title: "Source",
+                      detail: model.hasCheckout ? "\(model.branch ?? "unknown") at \(short(model.head))" : "not downloaded",
+                      state: model.hasCheckout ? .good : .bad)
+            StatusRow(title: "Updates", detail: updateText, state: updateState)
+            StatusRow(title: "Build", detail: buildText, state: buildState)
+            StatusRow(title: "Location", detail: model.checkoutPath, state: .unknown)
           }
 
-          SectionHeader(title: "Output")
-          LogView(log: model.installLog)
-            .frame(minHeight: 220)
+          if !AppModel.usesBundledEngine {
+            SectionHeader(title: "Actions")
+            HStack(spacing: 10) {
+              if !model.hasCheckout {
+                Button("Download and Build") { Task { await model.install() } }
+                  .buttonStyle(.borderedProminent)
+                  .disabled(!model.missingTools.isEmpty || model.busy != nil)
+              } else {
+                Button("Check for Updates") { Task { await model.checkForUpdates() } }
+                  .disabled(model.busy != nil)
+                Button("Update and Rebuild") { Task { await model.update() } }
+                  .disabled((model.behind ?? 0) == 0 && model.buildIsCurrent || model.busy != nil)
+                Button(model.isBuilt ? "Rebuild" : "Build") { Task { await model.build() } }
+                  .buttonStyle(.borderedProminent)
+                  .disabled(model.busy != nil)
+              }
+              Button("Choose Source…") {
+                if let url = choosePath(directory: true, message: "Choose a PowerPCBridge source checkout") {
+                  model.checkoutPath = url.path
+                }
+              }
+            }
+
+            SectionHeader(title: "Output")
+            LogView(log: model.installLog)
+              .frame(minHeight: 220)
+          }
         }
         .padding(28)
     }
