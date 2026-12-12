@@ -89,7 +89,7 @@ pid_t start_window_probe(const std::string& self, const std::string& sysroot,
   return child;
 }
 
-std::string guest_application_name(pid_t root) {
+std::string guest_application_command(pid_t root) {
   if (root <= 0) return {};
   const std::string command = "ps -o command= -p " + std::to_string(root) + " 2>/dev/null";
   FILE* pipe = popen(command.c_str(), "r");
@@ -98,16 +98,63 @@ std::string guest_application_name(pid_t root) {
   std::string line;
   while (fgets(bytes, sizeof bytes, pipe)) line += bytes;
   pclose(pipe);
+  return line;
+}
+
+size_t guest_application_marker(const std::string& line) {
   size_t marker = line.find(".app/Contents/MacOS/");
-  if (marker == std::string::npos) {
-    marker = line.find(".app");
-    if (marker == std::string::npos) return {};
-    const size_t after = marker + 4;
-    if (after < line.size() && line[after] != ' ' && line[after] != '\n' && line[after] != '/') return {};
-  }
+  if (marker != std::string::npos) return marker;
+  marker = line.find(".app");
+  if (marker == std::string::npos) return marker;
+  const size_t after = marker + 4;
+  if (after < line.size() && line[after] != ' ' && line[after] != '\n' && line[after] != '/')
+    return std::string::npos;
+  return marker;
+}
+
+std::string guest_application_name(pid_t root) {
+  const std::string line = guest_application_command(root);
+  const size_t marker = guest_application_marker(line);
+  if (marker == std::string::npos) return {};
   const size_t slash = line.rfind('/', marker);
   if (slash == std::string::npos || slash + 1 >= marker) return {};
   return line.substr(slash + 1, marker - slash - 1);
+}
+
+std::string guest_application_bundle(pid_t root, const std::string& sysroot) {
+  const std::string line = guest_application_command(root);
+  const size_t marker = guest_application_marker(line);
+  if (marker == std::string::npos) return {};
+  size_t begin = std::string::npos;
+  const std::string prefix = sysroot + "/";
+  const size_t in_sysroot = line.rfind(prefix, marker);
+  if (in_sysroot != std::string::npos && in_sysroot < marker) {
+    begin = in_sysroot;
+  } else {
+    const size_t separator = line.rfind(" -- ", marker);
+    if (separator != std::string::npos) {
+      begin = line.find_first_not_of(" \t", separator + 4);
+    }
+  }
+  if (begin == std::string::npos || begin >= marker) return {};
+  return line.substr(begin, marker + 4 - begin);
+}
+
+void adopt_guest_application_icon(pid_t root, const std::string& sysroot) {
+  const std::string bundle = guest_application_bundle(root, sysroot);
+  if (bundle.empty()) return;
+  @autoreleasepool {
+    NSString* bundlePath = @(bundle.c_str());
+    NSString* plistPath = [bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"];
+    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    NSString* icon = [info objectForKey:@"CFBundleIconFile"];
+    if (![icon isKindOfClass:NSString.class] || !icon.length) return;
+    if (![icon.pathExtension isEqualToString:@"icns"]) icon = [icon stringByAppendingPathExtension:@"icns"];
+    NSString* iconPath = [[bundlePath stringByAppendingPathComponent:@"Contents/Resources"]
+                          stringByAppendingPathComponent:icon];
+    NSImage* image = [[NSImage alloc] initWithContentsOfFile:iconPath];
+    if (image.valid) NSApp.applicationIconImage = image;
+  }
 }
 
 NSDictionary* decode_probe_state(NSString* line, NSString* prefix) {
@@ -533,6 +580,7 @@ int run_seamless_viewer(const uint8_t* map, size_t size, const DisplayFileHeader
 
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    adopt_guest_application_icon(session_root, sysroot);
 
     CocaineSeamlessController* controller = [[CocaineSeamlessController alloc] init];
     controller->pixels = map + sizeof *head;
