@@ -211,7 +211,7 @@ class Process {
   SysRet sys_socket_call(u32 num, SysArgs& a);
   int route_socket(int fd) const;
   SysRet sys_route_io(int fd, u32 buf, u32 len, bool writing);
-  void write_stat(u32 buf, const struct stat& st, bool wide);
+  void write_stat(u32 buf, const struct stat& st, bool wide, bool root_owned = false);
   u32 machdep_call(Thread& t, u32 num, SysArgs& a);
   void ppc_fast_trap(Thread& t, u32 num);
 

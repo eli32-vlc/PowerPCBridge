@@ -29,6 +29,9 @@ const char* const kSystemDirs[] = {
     // Where system daemons keep their sockets. The guest must not reach this
     // Mac's own daemons, which speak newer protocols.
     "/var/run", "/private/var/run",
+    // securityd's Module Directory Services state is architecture-specific
+    // and must not be shared with this Mac's own security daemon.
+    "/var/tmp/mds", "/private/var/tmp/mds",
     // Per-user temporary and cache folders, which the directory helper
     // daemon makes on request. (One that this Mac already has for the user,
     // such as where TMPDIR points, is used as it is: see host_path.)

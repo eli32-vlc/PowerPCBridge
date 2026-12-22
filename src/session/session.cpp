@@ -37,6 +37,11 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <SystemConfiguration/SystemConfiguration.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -182,6 +187,8 @@ class Server {
   void serve_socket(size_t job_index);
   void open_syslog();
   void read_syslog();
+  void prepare_network_state();
+  void publish_network_state();
 
   bool make_port(Service& sv, const std::string& name);
   void watch(mach_port_t port, bool on);
@@ -229,6 +236,7 @@ class Server {
   std::map<mach_port_t, Spawned> spawned_;
   std::map<pid_t, mach_port_t> spawned_by_pid_;
   std::map<pid_t, mach_port_t> tasks_;
+  int network_state_job_ = -1;
   void register_task(pid_t pid, mach_port_t port);
   mach_port_t task_for_pid(pid_t pid);
   // On a real Mac the window server is up, and has set up the login session,
@@ -584,6 +592,112 @@ void Server::load_jobs(const std::string& guest_dir) {
     CFRelease(plist);
   }
   closedir(d);
+}
+
+// configd is deliberately run without the plug-ins that own the real
+// interfaces. Publish just the read-only service state applications need,
+// derived from the host's interfaces.
+void Server::prepare_network_state() {
+  struct ifaddrs* all = nullptr;
+  if (getifaddrs(&all) != 0) return;
+
+  struct Interface {
+    std::string name, address, netmask;
+    bool point_to_point = false;
+  };
+  std::vector<Interface> interfaces;
+  for (ifaddrs* item = all; item; item = item->ifa_next) {
+    if (!item->ifa_addr || item->ifa_addr->sa_family != AF_INET) continue;
+    if (!(item->ifa_flags & IFF_UP) || !(item->ifa_flags & IFF_RUNNING) ||
+        (item->ifa_flags & IFF_LOOPBACK)) {
+      continue;
+    }
+    Interface entry;
+    entry.name = item->ifa_name;
+    entry.point_to_point = item->ifa_flags & IFF_POINTOPOINT;
+    char text[INET_ADDRSTRLEN];
+    if (inet_ntop(AF_INET, &((sockaddr_in*)item->ifa_addr)->sin_addr, text, sizeof text)) {
+      entry.address = text;
+    }
+    if (item->ifa_netmask &&
+        inet_ntop(AF_INET, &((sockaddr_in*)item->ifa_netmask)->sin_addr, text, sizeof text)) {
+      entry.netmask = text;
+    }
+    if (entry.address.empty()) continue;
+    const auto existing = std::find_if(interfaces.begin(), interfaces.end(), [&](const Interface& x) {
+      return x.name == entry.name;
+    });
+    if (existing == interfaces.end()) interfaces.push_back(entry);
+  }
+  freeifaddrs(all);
+  if (interfaces.empty()) return;
+
+  std::string primary, router;
+  SCDynamicStoreRef store = SCDynamicStoreCreate(nullptr, CFSTR("PowerPCBridge"), nullptr, nullptr);
+  if (store) {
+    CFDictionaryRef global = (CFDictionaryRef)SCDynamicStoreCopyValue(
+        store, CFSTR("State:/Network/Global/IPv4"));
+    if (global) {
+      primary = to_string(CFDictionaryGetValue(global, CFSTR("PrimaryInterface")));
+      router = to_string(CFDictionaryGetValue(global, CFSTR("Router")));
+      CFRelease(global);
+    }
+    CFRelease(store);
+  }
+
+  auto known = [&](const std::string& name) {
+    return std::find_if(interfaces.begin(), interfaces.end(), [&](const Interface& x) {
+             return x.name == name;
+           }) != interfaces.end();
+  };
+  if (primary.empty() || !known(primary)) {
+    const auto direct = std::find_if(interfaces.begin(), interfaces.end(), [](const Interface& x) {
+      return !x.point_to_point;
+    });
+    primary = direct == interfaces.end() ? interfaces.front().name : direct->name;
+  }
+
+  std::string text = "/usr/sbin/scutil <<'SCUTIL'\n";
+  for (const Interface& interface : interfaces) {
+    const std::string service = "powerpcbridge-" + interface.name;
+    text += "d.init\n";
+    text += "d.add InterfaceName " + interface.name + "\n";
+    text += "d.add Addresses * " + interface.address + "\n";
+    if (!interface.netmask.empty()) {
+      text += "d.add SubnetMasks * " + interface.netmask + "\n";
+    }
+    if (interface.name == primary && !router.empty()) {
+      text += "d.add Router " + router + "\n";
+    }
+    text += "set State:/Network/Service/" + service + "/IPv4\n";
+    if (interface.point_to_point) {
+      text += "d.init\n";
+      text += "d.add Status #1\n";
+      text += "set State:/Network/Service/" + service + "/PPP\n";
+      text += "d.init\n";
+      text += "d.add DialOnDemand #1\n";
+      text += "set Setup:/Network/Service/" + service + "/PPP\n";
+    }
+  }
+  const std::string primary_service = "powerpcbridge-" + primary;
+  text += "d.init\n";
+  text += "d.add PrimaryService " + primary_service + "\n";
+  text += "d.add PrimaryInterface " + primary + "\n";
+  if (!router.empty()) text += "d.add Router " + router + "\n";
+  text += "set State:/Network/Global/IPv4\n";
+  text += "quit\nSCUTIL\n";
+
+  Job job;
+  job.label = "dev.PowerPCBridge.network-state";
+  job.argv = {"/bin/sh", "-c", text};
+  if (access((sysroot_ + job.argv[0]).c_str(), X_OK) == 0) {
+    add_job(std::move(job), {});
+    network_state_job_ = (int)jobs_.size() - 1;
+  }
+}
+
+void Server::publish_network_state() {
+  if (network_state_job_ >= 0) launch(jobs_[(size_t)network_state_job_]);
 }
 
 void Server::watch(mach_port_t port, bool on) {
@@ -1340,6 +1454,9 @@ void Server::handle(mach_msg_header_t* h) {
         sv.held = false;
         reply_port(reply, id + 100, be, sv.port, MACH_MSG_TYPE_MOVE_RECEIVE);
         answer_waiting(name, sv.port);
+        if (sv.job >= 0 && jobs_[(size_t)sv.job].label == "com.apple.configd") {
+          publish_network_state();
+        }
       }
       break;
     }
@@ -1611,6 +1728,7 @@ void Server::serve_socket(size_t index) {
                              launch::string("ProgramArguments"), launch::list(launch::kArray, args),
                              launch::string("MachServices"), launch::list(launch::kDictionary, ports)});
       log_debug("%s checked in over its socket", job.label.c_str());
+      if (job.label == "com.apple.configd") publish_network_state();
     } else {
       log_debug("%s asked launchd \"%s\" over its socket, which is not handled",
                 job.label.c_str(), request.c_str());
@@ -1791,6 +1909,7 @@ int Server::run() {
   configure_window_server();
   load_jobs("/System/Library/LaunchDaemons");
   load_jobs("/System/Library/LaunchAgents");
+  prepare_network_state();
   log_info("session server for process %d: %zu daemons on call", (int)root_, jobs_.size());
 
   const int kq = kq_ = kqueue();
